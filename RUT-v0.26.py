@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-sugarcube_translate — машинный перевод игр через Google Translate: SugarCube 2 (Twine), Ren'Py, Godot 4,
+RUT — машинный перевод игр через Google Translate: SugarCube 2 (Twine), Ren'Py, Godot 4,
 а на лету — любых игр на HTML/JavaScript.
 
 Ren'Py и Godot 4: сценарий и код игры не меняются — в игру кладётся словарь и маленький модуль,
@@ -39,8 +39,8 @@ SugarCube 2:
 остаётся на английском и попадает в отчёт <выход>.report.tsv.
 
 Установка:  pip install requests
-Запуск:     python sugarcube_translate.py "Моя игра.html"
-Подробнее:  python sugarcube_translate.py -h
+Запуск:     python RUT-v0.26.py "Моя игра.html"
+Подробнее:  python RUT-v0.26.py -h
 """
 
 import argparse
@@ -55,8 +55,9 @@ import threading
 import time
 
 # имя файла скрипта — для подсказок вида «python RUT.py …» (файл могли переименовать)
+VERSION = "0.26"
 PROG = (os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0].lower().endswith(".py")
-        else "sugarcube_translate.py")
+        else f"RUT-v{VERSION}.py")
 PROG_CMD = PROG if re.fullmatch(r"[\w.+-]+", PROG) else f'"{PROG}"'  # «RUT (1).py» — в кавычках
 
 HELP_INTRO = """
@@ -80,6 +81,8 @@ REN'PY И GODOT: КАК ЭТО РАБОТАЕТ
     Godot:   папка rut_translate и override.cfg внутри пака; оригинал пака — рядом, *.rut-orig
   В игре Alt+T — показать оригинал / перевод. Убрать перевод: тот же запуск с --remove (-R).
   Распакованный APK после перевода соберите и подпишите заново (apktool b, uber-apk-signer).
+  В APK скрипт всегда проверяет AndroidManifest.xml: нет разрешения на интернет — добавляет и пишет
+  об этом (без него Android не пускает игру к Google, перевод на лету пишет «адреса не находятся»).
   Ren'Py — ещё и перевод на лету (-l / -c): модуль в игре переводит текст в момент показа, в том числе
   тот, что игра склеивает сама («У вас » + 5 + « монет»). Заранее переводить игру не нужно.
 
@@ -88,6 +91,9 @@ REN'PY И GODOT: КАК ЭТО РАБОТАЕТ
   <игра>_ru_full.html        полная версия — переводит больше, но возможны баги
   <игра>_ru_*.report.tsv     отчёт: какие строки кода переведены (открывается в Excel);
                              строки только из full помечены «ТОЛЬКО FULL (риск)»
+  Если в игре случится ошибка — внизу красная плашка: нажмите её (или Alt+R) и сохраните
+  rut_report.txt; с ним -K rut_report.txt пересоберёт игру без перевода кода в этих пассажах
+  (без плашки и отчёта: --no-report)
   <игра>.ru.cache.json       уже переведённое — не удаляйте: благодаря ему перевод
                              продолжается с места остановки и не тратит лимиты повторно
 """.strip("\n")
@@ -95,52 +101,56 @@ REN'PY И GODOT: КАК ЭТО РАБОТАЕТ
 HELP_EXAMPLES = r"""
 ПРИМЕРЫ
   Проверить, работает ли переводчик:
-      python sugarcube_translate.py --check
+      python RUT.py --check
   Ren'Py или Godot 4 — папка игры (или её .exe / распакованный APK):
-      python sugarcube_translate.py "C:\Games\MyVisualNovel"
-      python sugarcube_translate.py "C:\Games\MyGodotGame\game.exe" -f
-      python sugarcube_translate.py "D:\apk\mygame" -uk             (папка после apktool d)
+      python RUT.py "C:\Games\MyVisualNovel"
+      python RUT.py "C:\Games\MyGodotGame\game.exe" -f
+      python RUT.py "D:\apk\mygame" -uk             (папка после apktool d)
   Ren'Py — перевод на лету: игра переводит сама через Google (работает и на ПК, и в APK):
-      python sugarcube_translate.py "C:\Games\MyVisualNovel" -l
+      python RUT.py "C:\Games\MyVisualNovel" -l
   Ren'Py — перевод на лету через окно скрипта (быстрее, скрипт сам запустит игру):
-      python sugarcube_translate.py "C:\Games\MyVisualNovel" -c
+      python RUT.py "C:\Games\MyVisualNovel" -c
   Ren'Py — добавить в игру переводы, выученные на телефоне (файл rut_live.json из папки сохранений):
-      python sugarcube_translate.py "D:\apk\mygame" -i rut_live.json
+      python RUT.py "D:\apk\mygame" -i rut_live.json
   Убрать перевод из игры Ren'Py/Godot (вернуть оригинал):
-      python sugarcube_translate.py "C:\Games\MyVisualNovel" -R      (то же: --remove)
+      python RUT.py "C:\Games\MyVisualNovel" -R      (то же: --remove)
   Сохранить структуру кода игры (без текста) для настройки скрипта:
-      python sugarcube_translate.py "Моя игра.html" --analyze
+      python RUT.py "Моя игра.html" --analyze
   Перевод НА ЛЕТУ — файл игры с переводом внутри (ПК двойным щелчком, Android), окно скрипта не нужно:
-      python sugarcube_translate.py "Моя игра.html" -l              (то же: --live)
+      python RUT.py "Моя игра.html" -l              (то же: --live)
   Перевод на лету через окно скрипта (консоль) — ПК, переводы копятся на диске:
-      python sugarcube_translate.py "Моя игра.html" -c              (то же: --console-live)
+      python RUT.py "Моя игра.html" -c              (то же: --console-live)
   Игра не на SugarCube (например, Lilith's Throne CE, Harlowe) — только перевод на лету:
-      python sugarcube_translate.py "C:\Games\Liliths_Throne_CE" -l
+      python RUT.py "C:\Games\Liliths_Throne_CE" -l
   Добавить в файл переводы, сохранённые в игре на телефоне («Сохранить переводы в файл»):
-      python sugarcube_translate.py "Моя игра.html" -i "Моя игра - переводы.json"
+      python RUT.py "Моя игра.html" -i "Моя игра - переводы.json"
   Узнать объём перевода, ничего не переводя:
-      python sugarcube_translate.py "Моя игра.html" -d              (то же: --dry-run)
+      python RUT.py "Моя игра.html" -d              (то же: --dry-run)
   Обычный перевод (обе версии):
-      python sugarcube_translate.py "Моя игра.html"
+      python RUT.py "Моя игра.html"
   Медленнее, но реже блокируют:
-      python sugarcube_translate.py "Моя игра.html" --delay 3
+      python RUT.py "Моя игра.html" --delay 3
   Быстрее (одновременно на все рабочие адреса Google):
-      python sugarcube_translate.py "Моя игра.html" -f              (то же: --fast)
+      python RUT.py "Моя игра.html" -f              (то же: --fast)
   Только безопасная версия:
-      python sugarcube_translate.py "Моя игра.html" -m safe         (то же: --mode safe)
+      python RUT.py "Моя игра.html" -m safe         (то же: --mode safe)
   Исходник .twee или папка с исходниками:
-      python sugarcube_translate.py "game.twee"
-      python sugarcube_translate.py "C:\Games\src"
+      python RUT.py "game.twee"
+      python RUT.py "C:\Games\src"
   Свои имена результата (получится FC_ru_safe.html и FC_ru_full.html):
-      python sugarcube_translate.py "Free Cities.html" FC_ru
+      python RUT.py "Free Cities.html" FC_ru
   Переводчик по ключу (больше лимиты, стабильнее):
-      python sugarcube_translate.py "Моя игра.html" -e deepl -k КЛЮЧ
-      python sugarcube_translate.py "Моя игра.html" --engine microsoft --key КЛЮЧ --region westeurope
+      python RUT.py "Моя игра.html" -e deepl -k КЛЮЧ
+      python RUT.py "Моя игра.html" --engine microsoft --key КЛЮЧ --region westeurope
   Не больше 450 000 символов за запуск (под бесплатный лимит ключа):
-      python sugarcube_translate.py "Моя игра.html" --engine deepl --key КЛЮЧ --max-chars 450000
-  Если в full-версии что-то сломалось: найдите строку в отчёте .report.tsv,
-  впишите её (колонка «было», без кавычек) в keep.txt и запустите снова:
-      python sugarcube_translate.py "Моя игра.html" --keep keep.txt
+      python RUT.py "Моя игра.html" --engine deepl --key КЛЮЧ --max-chars 450000
+  Если в переведённой игре ошибка: внизу появится красная плашка «Ошибка в игре» — нажмите её
+  (или Alt+R) → «Сохранить в файл»; положите rut_report.txt рядом с игрой и запустите снова:
+      python RUT.py "Моя игра.html" -K rut_report.txt
+  — строки кода пассажей с ошибками останутся на английском (текст пассажей — переведён).
+  Или вручную: найдите строку в отчёте .report.tsv, впишите её (колонка «было», без кавычек)
+  в keep.txt и запустите снова:
+      python RUT.py "Моя игра.html" --keep keep.txt
 
 КОРОТКИЕ ФЛАГИ (каждый пишите отдельно: -l -f, а не -lf)
   -l --live        -c --console-live   -i --import      -m --mode        -d --dry-run
@@ -149,32 +159,75 @@ HELP_EXAMPLES = r"""
   -M --max-chars   -W --max-wait       -s --skip        -K --keep        -t --translate-list
   -g --glossary    -R --remove      -ru, -uk, -de …  — язык перевода (то же: --to ru)
 
+ПЕРЕВОД НА ЛЕТУ (-l / -c) — ОДИНАКОВО В HTML И REN'PY
+  Игра переводит текст в момент показа — целыми фразами, как их собрала она сама (в том числе
+  «У вас » + 5 + « монет»). Код и переменные игры не меняются, переводится только то, что вы видите
+  (лимиты тратятся понемногу), всё запоминается: второй раз — мгновенно. Заранее переводить не нужно.
+  Godot — только обычный перевод (в игре Alt+T).
+  • -l: HTML — рядом файл <игра>_live.html (ПК — двойной щелчок, Android — браузер или JoiPlay;
+    внутри — переводы всего, что вы видели в -c, на всех языках); Ren'Py — модуль и словарь в папке
+    игры (ПК и APK). Новый текст игра переводит через Google сама (нужен интернет) и запоминает.
+  • -c: перевод через окно скрипта на ПК (быстрее, всё копится в кэше на диске). Скрипт сам откроет
+    игру (HTML — в браузере), окно не закрывать; выход — exit и Enter (или Ctrl+C): всё переведённое
+    встроится в игру. Ошибки игры HTML пишутся и в окно скрипта.
+  • Язык при первом запуске — как у телефона / компьютера (если это язык оригинала или его не узнать —
+    игра начинается в оригинале), дальше — выбор в игре (запоминается). -ru и т.п. — язык по умолчанию.
+  • В игре кнопка «🌐 RU» в углу (HTML — справа вверху, Ren'Py — справа внизу; в SugarCube с боковой
+    панелью — блок «Перевод на лету» в ней), рядом «⟳» — обновить (оранжевая, если были сбои связи);
+    «…» у кнопки — текст на экране ещё переводится. Панель (кнопка или Alt+L): язык (все языки Google
+    и «Свой код языка…»; первый — оригинал), «⟳ Обновить» (повторить то, что не перевелось, и заново
+    проверить серверы Google; игра и сама повторяет раз в минуту), «Показать оригинал» (Alt+T),
+    «Перевести заново» (каждая фраза на экране — ещё раз отдельно, новый вариант запоминается),
+    «Исправить фразу» (свой вариант перевода: HTML — нажмите фразу в игре, Ren'Py — выберите из того,
+    что на экране, и последних реплик; запоминается, «Перевести заново» его не трогает) и строка
+    «Google: N из M серверов отвечают». Панель говорит на языке, который на экране. При смене языка
+    старый перевод остаётся на экране, пока не придёт новый.
+  • «Ещё…»: «Сохранить переводы в файл» (переведённое в игре, например на телефоне, → на ПК -i <файл>:
+    всё окажется в игре; туда же попадают ваши исправления), угол кнопки, «Отчёт для автора скрипта»
+    (что-то не переводится или сломалось — откройте его прямо на том экране; файл rut_report.txt
+    пришлите вместо папки с игрой: в нём что на экране и почему осталось без перевода, ошибки, состояние
+    переводчика; пути к папкам сокращены; в HTML — ещё Alt+R и «Копировать» для телефона), «Почему не
+    отвечают» серверы Google. Только Ren'Py: прозрачность панели, скрывать ли кнопку во время игры (в меню
+    игры она есть всегда), «Перезагрузить сцену» (чёрный экран или сцена не идёт дальше: сохранить и
+    сразу загрузить), инструменты Ren'Py (рендерер GL / ANGLE / GLES, доступность, консоль — обычно они
+    только с клавиатуры) и «Персонажи: пол и имена» (ниже). Ren'Py при ошибке пишет отчёт и сам.
+  • Точность: числа переводчик видит в «своей» форме («1 монета», «2 монеты», «5 монет»), короткие
+    значения — вместе с подписью рядом («Грудь: Упругая»); фразу, которую Google перевёл наполовину или
+    вернул без перевода, скрипт сразу переспрашивает отдельно (и по предложениям; не вышло — при следующем
+    запуске); повтор «устали и устали» убирается; имена персонажей переводятся как имена (Mum → Мама,
+    Violet → Вайолет; в HTML — из глоссария -g).
+  • Ren'Py: пока вы читаете реплику, следующие строки сценария уже переводятся; если перевод не успел,
+    реплика ждёт до 3 секунд (-w СЕК), потом показывается как есть и меняется сама (реплика с паузами
+    {w}/{p} тогда показывается целиком). Меню, настройки и HUD переводятся заранее, пока Ren'Py их
+    готовит. Шрифт игры без кириллицы — такой текст показывается шрифтом Ren'Py (DejaVuSans). Если в углу
+    кнопки самой игры, кнопка перевода встаёт рядом. Выученное лежит и в папке сохранений игры
+    (rut_live.json — его тоже можно дать в -i); повторный запуск берёт готовое из кэша
+    (rut_cache.<язык>.json в папке игры). Ren'Py 6.99 и новее.
+  • HTML: если Google не пускает браузер, в панели будет «нет связи с Google» — тогда играйте через -c.
+    В -c у сохранений свой адрес: перенести — «Сохранения → на диск / с диска». Игры не на SugarCube
+    (Lilith's Throne CE, Twine Harlowe/Snowman…): укажите папку игры или её index.html — рядом появится
+    index_live.html (картинки и скрипты игры — те же).
+
+ПЕРСОНАЖИ: ПОЛ И ИМЕНА (Ren'Py: «Ещё…» → «Персонажи: пол и имена…»)
+  Пол того, кто говорит: Google не знает, кто говорит, и «I was tired» у девушки выходит «я устал».
+  «Не учитывать» — как раньше (по умолчанию); «Спрашивать меня» — при первой реплике нового персонажа
+  с «я / ты» панель спросит (и покажет саму реплику): девушка, парень, это я (главный герой) или неважно;
+  «По имени» — сам: Alice, Mom, Mrs. Smith — она, Bob, Mr. Smith — он, имя игрока ([name], player_name) —
+  главный герой, незнакомое имя — без пола. Там же: главный герой (вы) — парень или девушка, и «Персонажи
+  этой игры» — список, нажатие меняет пол. Кто говорит, скрипт узнаёт и в играх, где диалог рисует сама
+  игра своим экраном (имя над репликой, без Character Ren'Py): имя прямо перед репликой — говорящий,
+  пустое имя — рассказчик, варианты ответа (меню выбора, кнопки под диалогом) — слова главного героя.
+  Смена пола или режима меняет и то, что уже на экране. Реплика с «I / you» уходит в Google в рамке
+  She said to him: "…", перевод берётся из кавычек (не вышло — обычный перевод). Главный герой говорит
+  тому, кто говорил перед ним; остальные — главному герою. Пока такой перевод идёт, показан обычный.
+  Имена персонажей внутри реплик (там же; по умолчанию «Не исправлять»): «Violet, come here» — если
+  Google понял имя персонажа как слово («Фиолетовая, иди сюда»), реплика переводится заново с именем,
+  уже написанным как у персонажа («Вайолет, иди сюда»). Где Google справился сам, перевод не
+  трогается — падежи остаются его («отдал Бобу»). Уже переведённое проверяется тоже (один раз за
+  запуск игры).
+  Для HTML, SugarCube и Godot то же делает глоссарий: -g names.json с {"Violet": "Вайолет"}.
+
 ПОЛЕЗНО ЗНАТЬ
-  • -c / --console-live (перевод на лету через окно скрипта): скрипт запускает игру в браузере сам и переводит текст, когда он
-    появляется на экране, — целыми фразами, как их собрала игра. Код и переменные игры не меняются,
-    поэтому логика не ломается. Переводится только то, что вы видите (лимиты тратятся понемногу),
-    и всё запоминается: второй раз — мгновенно. Нужен интернет; окно скрипта не закрывать.
-    Сохранения в этом режиме свои: перенести — «Сохранения → на диск / с диска».
-    Язык указывать не нужно: игра открывается на языке браузера / телефона (если это язык оригинала —
-    в оригинале), язык выбирается в боковой панели игры, блок «Перевод» (там все языки Google и «Свой
-    код языка…»; выбор запоминается). Флаг -ru и т.п. здесь только задаёт язык по умолчанию. Там же «⟳ Обновить перевод» — если из-за обрыва связи
-    часть текста осталась английской (сам скрипт тоже повторяет такие места раз в минуту), и
-    строка «Google: N из M серверов отвечают». Части пассажа переводятся сразу на разные адреса.
-  • -l / --live: файл <игра>_live.html, который работает сам — на ПК двойным щелчком, на Android
-    в браузере или JoiPlay. Внутри лежат переводы всего, что вы видели в -c, на всех языках;
-    новый текст браузер переводит через Google сам и запоминает. Этот же файл обновляется и после
-    каждой игры через -c (при выходе: exit и Enter или Ctrl+C). Переведённое в браузере (например, на телефоне):
-    «Перевод» → «Сохранить переводы в файл», затем на ПК: -i <этот файл> — и всё окажется
-    в <игра>_live.html. Если Google не пустит браузер, в панели будет «нет связи с Google».
-  • Точность перевода на лету: числа переводчик видит в «своей» грамматической форме («1 монета»,
-    «2 монеты», «5 монет»), короткие значения — вместе с подписью рядом («Грудь: Упругая»), фразы со
-    ссылками при сбое переводятся ещё раз целиком. Если Google всё же ошибся: в панели «Перевод» —
-    «✍ Исправить фразу», затем нажать на фразу в игре и вписать свой вариант. Исправление запоминается,
-    «Перевести страницу заново» его не трогает, и оно попадает в «Сохранить переводы в файл» / --import.
-  • Игры не на SugarCube (свой движок на HTML/JavaScript — Lilith's Throne CE и т.п., а также Twine
-    Harlowe/Snowman): заранее их не перевести, но -l и -c работают — переводится то, что
-    на экране. Язык и кнопки — значок 🌐 в правом верхнем углу игры. Укажите папку игры или её
-    index.html; рядом появится index_live.html (открывать его, картинки и скрипты игры — те же).
   • Шепелявость (Free Cities и похожие игры): в переводе шепелявит только то, что шепелявил персонаж
     в оригинале — слово («'Master' звучит как 'Маштер'») или его реплика целиком, и по правилам языка
     перевода: кириллица — с/ц → ш, з → ж; английский и прочие латинские — th; испанский — z;
@@ -194,34 +247,6 @@ HELP_EXAMPLES = r"""
   • Ren'Py и Godot: переводятся реплики, выборы в меню, интерфейс и подписи из кода; текст,
     который игра склеивает из кусков во время игры («У вас » + 5 + « монет»), остаётся как есть —
     кроме перевода на лету в Ren'Py (-l / -c): там переводится и он.
-  • Ren'Py, перевод на лету (-l / -c; Ren'Py 6.99 и новее, ПК и APK): в игру кладётся модуль, который
-    переводит текст, когда он появляется на экране. Пока вы читаете реплику, следующие строки сценария уже переводятся; если
-    перевод не успел, реплика ждёт до 3 секунд (-w СЕК), потом показывается как есть и меняется сама,
-    когда перевод придёт (реплика с паузами {w}/{p} тогда показывается целиком, без пауз, — иначе её
-    нельзя было бы заменить). Меню, настройки и HUD игры переводятся заранее, пока Ren'Py их готовит.
-    В правом нижнем углу — кнопка с глобусом (код языка) и рядом «⟳» (обновить: повторить то, что не перевелось из-за
-    связи; оранжевая, если были сбои). Глобус (на ПК ещё Alt+L) открывает панель: язык (первый в списке —
-    оригинал игры) и «Обновить», «Показать оригинал» (Alt+T), «Перевести заново» и «Исправить фразу»
-    (список того, что сейчас на экране, и последних реплик). Панель говорит на языке, который на экране:
-    при оригинале — на языке игры. Язык при первом запуске — как у телефона / Windows (если это язык
-    оригинала или его не узнать — игра начинается в оригинале), выбранный в игре запоминается.
-    В «Ещё…»: сохранить переводы в файл, угол кнопки, скрывать ли её во время игры (в меню игры она есть
-    всегда — так её можно вернуть без клавиатуры), прозрачность фона панели (ползунок),
-    «Перезагрузить сцену» (чёрный экран или сцена не идёт дальше: игра сохраняется и сразу загружается —
-    то же, что вручную) и инструменты Ren'Py,
-    которые обычно открываются только с клавиатуры: выбор рендерера (GL / ANGLE / GLES), меню
-    доступности (шрифт, размер текста) и консоль (закрыть — кнопкой в углу).
-    Если шрифт игры без кириллицы, такой текст показывается шрифтом Ren'Py (DejaVuSans).
-    Имена персонажей переводятся как имена (Mum → Мама, Violet → Вайолет); имя игрока ([name]) не трогается.
-    «Обновить» сразу меняет то, что на экране, остальное — понемногу в фоне (игра не замирает).
-    Если в углу кнопки самой игры (быстрое меню), кнопка перевода встаёт рядом, а не поверх них.
-    Повтор «устали и устали» (Google склеил два разных слова оригинала) убирается; фраза, которую Google
-    вернул без перевода, переспрашивается отдельно.
-    Выученное в игре хранится в папке сохранений игры (rut_live.json) — его можно встроить в игру на ПК
-    через -i. Готовый обычный перевод (если игру уже переводили без -l) тоже встраивается, переводится
-    только остальное. -c: окно скрипта не закрывать, выход — exit и Enter (или Ctrl+C): всё переведённое
-    встроится в игру.
-    Повторный запуск берёт готовое из кэша (rut_cache.<язык>.json в папке игры) и доводит остальное.
   • Godot 4.3+ хранит скрипты сжатыми (zstd): чтобы брать строки и из них — pip install zstandard
   • Нужна только библиотека requests:  pip install requests
 """
@@ -328,6 +353,7 @@ OPTS = argparse.Namespace(js=True, gender=True, aggressive=False)
 GENDER = {}
 ITEMS, TEXTS, JSUNITS, CHAINS = [], [], [], []
 KEYS, PASSAGES, CSS, KEEP, IDENTS = set(), set(), set(), set(), set()
+KEEP_CODE = set()  # пассажи, где строки кода не переводим (-K rut_report.txt: там была ошибка игры)
 CUR = {"passage": ""}
 
 
@@ -3218,6 +3244,59 @@ def part_left(src, res):
     return n >= 3 and (n * 5 >= total or n >= 5)
 
 
+# --- имена внутри фраз: «Violet, come here!» — Google может принять имя за слово («Фиолетовая, иди сюда») ---
+NAME_STOP = set("will may can hope mark bill rob sue pat art frank rich faith joy dawn eve june april august "
+                "summer autumn winter spring sunny lucky".split())  # в начале предложения это скорее слово
+_NAME_VOW = "aeiouyаеёиоуыэюяйьіїє"  # окончание, которое меняется по падежам
+_NAME_LEAD = re.compile(r"(?:⟦\d+⟧\s*)+$")
+
+
+def name_table(glossary):
+    """Имена из глоссария (-g): одно слово с большой буквы и его перевод, {"Violet": "Вайолет"} →
+    [(имя, перевод, начало перевода, которое остаётся во всех падежах)]."""
+    out = []
+    for k, v in (glossary or {}).items():
+        if (isinstance(k, str) and isinstance(v, str) and re.fullmatch(r"[A-Z][a-z]{2,}", k) and v.strip()
+                and v.strip().lower() != k.lower()):
+            v = v.strip()
+            stem = v[:-1] if len(v) >= 3 and v[-1].lower() in _NAME_VOW else v
+            out.append((k, v, stem.lower()))
+    return out
+
+
+def _name_has(res, stem, cj):
+    lo = res.lower()
+    i = lo.find(stem)
+    while i >= 0:
+        if cj or i == 0 or not lo[i - 1].isalnum():
+            return True
+        i = lo.find(stem, i + 1)
+    return False
+
+
+def names_protect(src, res, tab, dst):
+    """Фраза, в переводе которой потерялось имя (Google понял его как слово), — с именем, уже написанным
+    на языке перевода («Вайолет, come here!»); None — имена на месте (тогда и падежи — от Google)."""
+    if not tab or not isinstance(res, str):
+        return None
+    cj = (dst or "").split("-")[0].lower() in ("zh", "ja")  # пишут без пробелов между словами
+    spans = []
+    for tok, v, stem in tab:
+        if tok not in src or _name_has(res, stem, cj):
+            continue
+        for m in re.finditer(r"(?<![A-Za-z0-9_'’-])" + re.escape(tok) + r"(?![A-Za-z0-9_-])", src):
+            pre = _NAME_LEAD.sub("", src[:m.start()]).rstrip()
+            if (not pre or pre[-1] in '.!?…"“«(-—:') and tok.lower() in NAME_STOP:
+                continue  # «Will you come?» — это слово, а не имя
+            spans.append((m.start(), m.end(), v))
+    if not spans:
+        return None
+    out = src
+    for a, b, v in sorted(spans, reverse=True):
+        out = out[:a] + v + out[b:]
+    return out
+
+
 def same_sentences(src, res):
     """Вся фраза — предложения, не имя и не название — вернулась без перевода: стоит попробовать по
     предложениям."""
@@ -3233,6 +3312,32 @@ def complexity(s):
 
 ENGINES = ("free", "google", "google-cloud", "deepl", "microsoft")
 RATE_WAITS = (30, 60, 120, 300, 600, 900)
+
+
+# Адреса бесплатного Google — одни для окна скрипта, браузера (-l / -c) и модуля Ren'Py. Разные «клиенты»
+# (gtx, dict-chrome-ex, мобильная страница) и разные адреса Google часто считаются отдельно: когда один
+# блокирует, другой ещё работает. Нерабочие у вас адреса проверка сама отключит, лишние записи не мешают.
+GOOGLE_HOSTS = {
+    "pa": ("translate-pa.googleapis.com",),  # тот же сервер, что у виджета «Перевести сайт»
+    "gtx": ("translate.googleapis.com", "translate.google.com", "clients5.google.com", "translate.google.com.ua",
+            "translate.google.de"),
+    "gtxt": ("translate.googleapis.com", "clients5.google.com", "translate.google.com"),
+    "dict": ("clients5.google.com", "translate.googleapis.com", "translate.google.com", "clients1.google.com",
+             "clients2.google.com", "clients4.google.com", "clients6.google.com"),
+    "gtxget": ("translate.googleapis.com", "translate.google.com", "clients5.google.com"),
+    "mweb": ("translate.google.com", "translate.google.com.ua", "translate.google.de", "translate.google.pl"),
+}
+GOOGLE_PA_KEY = "AIzaSyATBXajvzQLTDHEQbcpq0Ihe0vWDHmO520"  # общий открытый ключ виджета Google
+# браузер и игра (страница для телефонов «mweb» им недоступна); сколько символов и строк в одном запросе
+LIVE_EPS = [[k, h] for k in ("pa", "gtx", "gtxt", "dict", "gtxget") for h in GOOGLE_HOSTS[k]]
+LIVE_EP_LIMITS = {"pa": [4500, 100], "gtx": [4500, 60], "gtxt": [1500, 25], "dict": [1500, 25], "gtxget": [1500, 25]}
+LIVE_FAV = ["ru", "uk", "be", "pl", "cs", "de", "fr", "es", "it", "pt", "tr", "kk", "zh-CN", "ja", "ko"]  # «Часто выбирают»
+
+
+def live_shared():
+    """Общее для перевода на лету в браузере и в Ren'Py: адреса Google, ключ, списки слов (одно место в скрипте)."""
+    return {"eps": LIVE_EPS, "epLim": LIVE_EP_LIMITS, "paKey": GOOGLE_PA_KEY, "fav": LIVE_FAV,
+            "words": {"small": sorted(_TITLE_SMALL), "interj": sorted(_INTERJ), "nameStop": sorted(NAME_STOP)}}
 
 
 class Translator:
@@ -3252,6 +3357,8 @@ class Translator:
         self.rate_hits = self.waited = self.ok_streak = 0
         self.cache = {}
         self.half = {}  # переведённое наполовину: переспросим, а не выйдет (нет сети, лимит) — оставим как было
+        self.names = name_table(self.glossary)  # имена из глоссария: в переводе фразы они должны остаться
+        self.names_redo = self.names_fixed = 0
         if os.path.exists(cache_path):
             with open(cache_path, encoding="utf-8") as f:
                 self.cache = json.load(f)
@@ -3268,6 +3375,13 @@ class Translator:
                 del self.cache[k]
                 self.cache.pop(SAME_MARK + k, None)
             self.redo = len(bad)
+            if self.names:  # имя из глоссария потерялось в переводе — переведём заново (не выйдет — как было)
+                lost = [k for k, v in self.cache.items() if isinstance(v, str) and not k.startswith("\u0001")
+                        and k not in man and names_protect(k, v, self.names, dst) is not None]
+                for k in lost:
+                    self.half[k] = self.cache.pop(k)
+                    self.cache.pop(SAME_MARK + k, None)
+                self.names_redo = len(lost)
             for k, v in list(self.cache.items()):  # «устали и устали» из старого кэша (до v0.18)
                 if isinstance(v, str) and not k.startswith("\u0001") and k not in man:
                     v2 = fix_doubles(k, v, src, dst)
@@ -3384,21 +3498,8 @@ class Translator:
     # --- бесплатный Google: несколько адресов по кругу, заблокированные отдыхают ---
     UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
           "Chrome/124.0 Safari/537.36")
-    # Разные «клиенты» (gtx, dict-chrome-ex, мобильная страница) и разные адреса Google часто считаются
-    # отдельно: когда один блокирует, другой ещё работает. Нерабочие у вас адреса проверка перед
-    # переводом сама отключит, так что лишние записи не мешают.
-    GOOGLE_EPS = (
-        ("gtx", "translate.googleapis.com"), ("gtx", "translate.google.com"), ("gtx", "clients5.google.com"),
-        ("gtx", "translate.google.com.ua"), ("gtx", "translate.google.de"),
-        ("gtxt", "translate.googleapis.com"), ("gtxt", "clients5.google.com"), ("gtxt", "translate.google.com"),
-        ("dict", "clients5.google.com"), ("dict", "translate.googleapis.com"), ("dict", "translate.google.com"),
-        ("dict", "clients1.google.com"), ("dict", "clients2.google.com"), ("dict", "clients4.google.com"),
-        ("dict", "clients6.google.com"),
-        ("mweb", "translate.google.com"), ("mweb", "translate.google.com.ua"), ("mweb", "translate.google.de"),
-        ("mweb", "translate.google.pl"),
-        ("pa", "translate-pa.googleapis.com"),  # тот же сервер, что у виджета «Перевести сайт»
-    )
-    PA_KEY = "AIzaSyATBXajvzQLTDHEQbcpq0Ihe0vWDHmO520"  # общий открытый ключ виджета Google
+    GOOGLE_EPS = tuple((k, h) for k in ("gtx", "gtxt", "dict", "mweb", "pa") for h in GOOGLE_HOSTS[k])  # см. GOOGLE_HOSTS
+    PA_KEY = GOOGLE_PA_KEY
 
     def _pool(self):
         if not hasattr(self, "eps"):
@@ -3668,6 +3769,7 @@ class Translator:
     def _store(self, batch, results):
         """Сохраняет переводы. Фразы, вернувшиеся без перевода, переводит заново по одной; переведённые
         наполовину (предложение осталось по-английски) — ещё и по предложениям. Остаётся лучший вариант."""
+        results = self._names_fix(batch, results)
         retry = []
         with self.lock:
             for src, res in zip(batch, results):
@@ -3704,6 +3806,31 @@ class Translator:
             with self.lock:
                 self._keep(src, best if isinstance(best, str) and best.strip() else src, failed)
                 self.retried = getattr(self, "retried", 0) + 1
+
+    def _names_fix(self, batch, results):
+        """Имя из глоссария потерялось в переводе («Фиолетовая, иди сюда») — фраза ещё раз, с именем,
+        уже написанным на языке перевода."""
+        if not self.names:
+            return results
+        redo = []
+        for i, (src, res) in enumerate(zip(batch, results)):
+            p = names_protect(src, res, self.names, self.dst)
+            if p is not None:
+                redo.append((i, p))
+        if not redo:
+            return results
+        try:
+            got = self.translate_batch([p for _, p in redo])
+        except (Halted, RateLimited, QuotaExceeded):
+            raise
+        except Exception:  # noqa: BLE001 — не вышло: остаётся перевод как есть
+            return results
+        results = list(results)
+        for (i, _), g in zip(redo, got):
+            if isinstance(g, str) and g.strip() and sorted(PH_IN.findall(batch[i])) == sorted(PH_IN.findall(g)):
+                results[i] = g
+                self.names_fixed += 1
+        return results
 
     def _keep(self, src, res, failed=False):
         """Запоминает перевод. Вернулось без перевода и по одной — «так и есть» (имя, название; то, что
@@ -4122,8 +4249,102 @@ window.ruV = function (x) {
 };"""
 
 
-def prelude_js(gender, ui, values=None, ui_map=None, lisp=False, copula=False):
-    parts = ["/* === Добавлено sugarcube_translate: перевод интерфейса и выбор рода === */"]
+OFF_REPORT_JS = r"""/* === RUT: отчёт об ошибках переведённой игры (Alt+R или красная плашка внизу) === */
+(function () {
+	var E = window.__rutErr;
+	if (!E) { return; }
+	var B = %s, CODE = Object.create(null), badge = null, ru = /^ru/i.test(B.dst);
+	B.code.forEach(function (p) { CODE[p] = 1; });
+	function show() {
+		if (badge) { upd(); return; }
+		if (!document.body) { document.addEventListener("DOMContentLoaded", show); return; }
+		badge = document.createElement("div");
+		badge.className = "rut-errbadge notranslate";
+		badge.setAttribute("translate", "no");
+		badge.setAttribute("style", "position:fixed;left:8px;bottom:8px;z-index:100001;font:12px/1.4 sans-serif;max-width:26em;" +
+			"background:rgba(120,30,20,.93);color:#fff;padding:5px 28px 5px 9px;border-radius:5px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.5)");
+		var t = document.createElement("span"), x = document.createElement("span");
+		x.textContent = "✕";
+		x.setAttribute("style", "position:absolute;right:8px;top:5px;opacity:.85");
+		x.addEventListener("click", function (ev) { ev.stopPropagation(); badge.style.display = "none"; });
+		badge.appendChild(t);
+		badge.appendChild(x);
+		badge.addEventListener("click", function (ev) { ev.stopPropagation(); E.open(); });
+		document.body.appendChild(badge);
+		upd();
+	}
+	function upd() {
+		var n = E.count();
+		badge.firstChild.textContent = "⚠ " + (ru ? "Ошибка в игре (" + n + "). Нажмите — отчёт (или Alt+R)" : "Game error (" + n + "). Click for the report (or Alt+R)");
+		badge.style.display = "";
+	}
+	E.hooks.push(function (it) { if (it.kind !== "load") { show(); } });
+	if (E.count()) { show(); }
+	E.build = function () {
+		var L = [], now = Date.now(), ps = [], other = [], q = function (p) { return "«" + p + "»"; };
+		L.push("RUT REPORT — отчёт переведённой игры (SugarCube, обычный перевод)");
+		L.push("Скрипт: " + B.prog + " · версия: " + B.mode + " · язык: " + B.src + " → " + B.dst + " · собрано: " + E.date(B.built));
+		L = L.concat(E.env());
+		L.push("Сейчас: " + E.date(now) + " · игра открыта " + Math.round((now - E.t0) / 60000) + " мин назад" +
+			(E.passage() ? " · пассаж " + q(E.passage()) : ""));
+		L.push("Пассажей с переведёнными строками кода: " + B.code.length +
+			(B.reverted.length ? " · оставлено на английском (не прошли проверку при сборке): " + B.reverted.length : ""));
+		L.push("");
+		L.push(E.text());
+		E.list.forEach(function (it) {
+			if (it.kind === "load" || !it.passage) { return; }
+			if (CODE[it.passage]) { if (ps.indexOf(it.passage) < 0) { ps.push(it.passage); } }
+			else if (other.indexOf(it.passage) < 0) { other.push(it.passage); }
+		});
+		L.push("");
+		L.push("ЧТО ДЕЛАТЬ");
+		if (ps.length) {
+			L.push("Ошибки были в пассажах, где переведены строки кода: " + ps.map(q).join(", ") + ".");
+			L.push("Часто это из-за перевода: игра сравнивает переведённую строку с английской. Пересоберите игру —");
+			L.push("строки кода этих пассажей останутся на английском, текст пассажей по-прежнему будет переведён:");
+			L.push("  python " + B.cmd + " \"" + B.game + "\" -K rut_report.txt" + (B.args ? " " + B.args : ""));
+			L.push("(rut_report.txt — этот файл, положите его рядом с игрой.) Не помогло — попробуйте версию _safe или пришлите отчёт.");
+		}
+		if (other.length) {
+			L.push("В пассажах " + other.map(q).join(", ") + " строки кода не переводились: вероятно, это ошибка самой игры —");
+			L.push("проверьте, есть ли она в оригинале. Если в оригинале её нет — пришлите этот отчёт.");
+		}
+		if (!ps.length && !other.length) {
+			L.push(E.count() ? "Ошибки были не в пассаже (при запуске игры или в Story JavaScript). Если в оригинале их нет — пришлите отчёт."
+				: "Ошибок пока не было.");
+		}
+		ps.forEach(function (p) { L.push("PASSAGE\t" + JSON.stringify(p)); });
+		return L.join("\n") + "\n";
+	};
+})();
+"""
+
+
+def rebuild_args(args):
+    """Флаги этого запуска — для команды пересборки в отчёте: без самой игры и прежнего -K; пути — только
+    имена файлов (в отчёте не должно быть имени пользователя)."""
+    out, skip = [], False
+    argv = sys.argv[1:]
+    for a in argv:
+        if skip:
+            skip = False
+            continue
+        if a in ("-K", "--keep"):
+            skip = True
+            continue
+        if a.startswith("--keep=") or a == args.input:
+            continue
+        if ("/" in a or "\\" in a) and not a.startswith("-"):
+            a = os.path.basename(a.rstrip("/\\")) or a
+        out.append(a if re.fullmatch(r"[\w.,:=+@%/-]+", a) else json.dumps(a, ensure_ascii=False))
+    return " ".join(out)
+
+
+def prelude_js(gender, ui, values=None, ui_map=None, lisp=False, copula=False, report=None):
+    parts = ["/* === Добавлено RUT: перевод интерфейса и выбор рода === */"]
+    if report:  # ошибки игры → отчёт (Alt+R): в каком пассаже и что там переведено в коде
+        parts.append(ERR_JS.rstrip("\n"))
+        parts.append((OFF_REPORT_JS % json.dumps(report, ensure_ascii=False)).replace("</", "<\\/").rstrip("\n"))
     if copula:
         parts.append(COPULA_JS)
     if lisp:
@@ -4306,7 +4527,7 @@ class HtmlFile:
                 p["new"] = js + "\n" + p.get("new", p["body"])
                 return True
         if self.kind == "tw1":
-            self.extra = ('<div tiddler="_ru" tags="script" modifier="sugarcube_translate">'
+            self.extra = ('<div tiddler="_ru" tags="script" modifier="RUT">'
                           + self._escape(js, "tw1") + "</div>")
             return True
         return False
@@ -5229,10 +5450,451 @@ def analyze(game, passages, modes, out_path, have_node):
 # Перевод на лету (-c / --console-live, -l / --live), текст переводится на экране
 # ===========================================================================
 
-LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --live, -c / --console-live) ===
+# ===========================================================================
+# Слова панели перевода на лету — одна таблица для браузера (HTML) и Ren'Py: ключ -> (русский, английский).
+# Остальные языки панель берёт через тот же переводчик из английского. Подставляется: в HTML — RUT_CFG.uis,
+# в Ren'Py — rut_translation.json → "ui". В тексте: %d / %s (по порядку) и {имя} (только браузер).
+# ===========================================================================
+
+UI_TEXT = {
+    # --- одно и то же в браузере и в Ren'Py ---
+    "title": ("Перевод на лету", "Live translation"),
+    "retry_short": ("Обновить", "Refresh"),
+    "retry_hint": ("Повторить то, что не перевелось (например, пропала связь), и заново проверить серверы Google",
+                   "Retry what was not translated (for example, the connection dropped) and check the Google servers "
+                   "again"),
+    "show_orig": ("Показать оригинал", "Show original"),
+    "show_tr": ("Показать перевод", "Show translation"),
+    "toast_on": ("Перевод включён", "Translation on"),
+    "toast_off": ("Показан оригинал", "Original"),
+    "redo_short": ("Перевести заново", "Translate again"),
+    "redo_hint": ("Если перевод на экране получился странным: каждая фраза на экране переводится ещё раз отдельно, "
+                  "новый вариант запоминается вместо старого",
+                  "If the translation on the screen looks odd: every phrase on the screen is translated again "
+                  "separately, the new variant replaces the old one"),
+    "fix_short": ("Исправить фразу", "Fix a phrase"),
+    "fix_one": ("Исправить перевод", "Fix translation"),
+    "original_txt": ("Оригинал:", "Original:"),
+    "translation_txt": ("Перевод:", "Translation:"),
+    "save": ("Сохранить", "Save"),
+    "cancel": ("Отмена", "Cancel"),
+    "google_back": ("Вернуть перевод Google", "Restore Google's translation"),
+    "edit_saved": ("Исправление сохранено", "Saved"),
+    "orig_first": ("Сейчас показан оригинал — сначала выберите язык",
+                   "The original is shown - choose a language first"),
+    "orig_mark": ("оригинал", "original"),
+    "more": ("Ещё…", "More..."),
+    "close": ("Закрыть", "Close"),
+    "back": ("Назад", "Back"),
+    "export": ("Сохранить переводы в файл", "Save translations to a file"),
+    "corner": ("Кнопка в углу:", "Button in the corner:"),
+    "c_tr": ("справа вверху", "top right"),
+    "c_tl": ("слева вверху", "top left"),
+    "c_bl": ("слева внизу", "bottom left"),
+    "c_br": ("справа внизу", "bottom right"),
+    "choose_lang": ("Язык перевода", "Translation language"),
+    "choose_lang_btn": ("Выбрать язык перевода…", "Choose the translation language..."),
+    "own_code": ("Свой код языка…", "Own language code..."),
+    "code_hint": ("Код или название языка, например: hy, ka, he", "Code or name of the language, e.g. hy, ka, he"),
+    "bad_code": ("Не понял код языка (примеры: hy, ka, he)", "Unknown language code (examples: hy, ka, he)"),
+    "keys": ("Alt+T — оригинал/перевод, Alt+L — эта панель", "Alt+T - original/translation, Alt+L - this panel"),
+    "keys_web": ("Alt+T — оригинал/перевод, Alt+L — эта панель, Alt+R — отчёт",
+                 "Alt+T - original/translation, Alt+L - this panel, Alt+R - report"),
+    "st_server": ("Через окно скрипта", "Via the script window"),
+    "st_server_down": ("Окно скрипта не отвечает — перевожу напрямую через Google",
+                       "Script window does not answer - using Google directly"),
+    "st_probing": ("Проверяю серверы Google…", "Checking Google servers..."),
+    "st_eps": ("Google: %d из %d серверов отвечают", "Google: %d of %d servers answer"),
+    "st_pending": ("Ждут перевода: %d", "Waiting for translation: %d"),
+    "st_badlang": ("Google не знает язык «%s»", "Google does not know language %s"),
+    "report_open": ("Отчёт для автора скрипта", "Report for the author of the script"),
+    "report_open_hint": ("Ошибки игры, состояние перевода и что на экране осталось без перевода: посмотреть, "
+                         "сохранить в файл или скопировать (также Alt+R)",
+                         "Game errors, the translation state and what is left untranslated on the screen: view, save "
+                         "to a file or copy (also Alt+R)"),
+    # --- только Ren'Py ---
+    "retry_done": ("Пробую перевести снова всё, что не перевелось", "Trying again"),
+    "retry_toast": ("Обновляю…", "Refreshing..."),
+    "more_title": ("Перевод на лету: ещё", "Live translation: more"),
+    "redo_started": ("Перевожу заново то, что на экране, и последние реплики (фраз: %d)", "Translating again: %d"),
+    "no_savedir": ("У игры нет папки сохранений — сохранить некуда", "No save folder"),
+    "saved_to": ("Сохранено:", "Saved:"),
+    "btn_shown": ("Кнопка во время игры: видна", "In the game the button: shown"),
+    "btn_hidden": ("Кнопка во время игры: скрыта", "In the game the button: hidden"),
+    "hidden_hint": ("Во время игры кнопки не будет. В главном меню и в меню игры (настройки, сохранение) она есть "
+                    "всегда — там её можно вернуть.",
+                    "In the game the button is hidden; it is always shown in the game menu and the main menu"),
+    "tools": ("Инструменты Ren'Py…", "Ren'Py tools..."),
+    "tools_title": ("Инструменты Ren'Py", "Ren'Py tools"),
+    "report_saved": ("Отчёт сохранён — пришлите этот файл вместо папки с игрой:",
+                     "Report saved - send this file instead of the game folder:"),
+    "report_fail": ("Не удалось записать файл отчёта", "Could not write the report file"),
+    "tool_renderer": ("Рендерер: GL, ANGLE, GLES…", "Renderer: GL / ANGLE / GLES"),
+    "tool_access": ("Доступность: шрифт, размер текста", "Accessibility: font, text size"),
+    "tool_console": ("Консоль Ren'Py", "Ren'Py console"),
+    "console_hint": ("Закрыть консоль — кнопка «✕ Закрыть консоль» в углу",
+                     "Close the console with the button in the corner"),
+    "console_exit": ("Закрыть консоль", "Close console"),
+    "no_tools": ("В этой версии Ren'Py недоступно", "Not available in this Ren'Py version"),
+    "st_web": ("В веб-версии игры перевод на лету недоступен",
+               "Live translation is not available in the web version"),
+    "st_down": ("Нет связи с переводчиком — повторю через минуту",
+                "No connection to the translator - will retry in a minute"),
+    "st_no_inet": ("В этом APK нет разрешения на интернет: Android не пускает игру к Google. Установите перевод "
+                   "заново скриптом v0.23 или новее (он добавит разрешение) и пересоберите APK",
+                   "This APK has no permission to use the internet: Android does not let the game reach Google. "
+                   "Install the translation again with the script v0.23 or newer (it adds the permission) and rebuild "
+                   "the APK"),
+    "st_dns": ("Адреса Google не находятся: нет интернета (или мешает VPN, DNS, блокировщик рекламы)",
+               "Google addresses are not found: no internet (or a VPN / DNS / ad blocker stops it)"),
+    "edit_tags": ("Оставьте все {теги} и [переменные] как были", "Keep all {tags} and [variables] as they were"),
+    "edit_marks": ("Оставьте все метки ‹n› (их можно переставлять)", "Keep every ‹n› mark (they may be moved)"),
+    "ok": ("OK", "OK"),
+    "fix_title": ("Какую фразу исправить? (с экрана и последние реплики)", "Which phrase to fix?"),
+    "fix_none": ("На экране нет текста для перевода", "No translated text on the screen"),
+    "marks_hint": ("‹n› — ссылки, выделение и числа: оставьте все метки",
+                   "‹n› - links, formatting and numbers: keep them all"),
+    "transp": ("Прозрачность фона панели", "Panel background transparency"),
+    "reload": ("Перезагрузить сцену", "Reload the scene"),
+    "reload_hint": ("Чёрный экран или игра не идёт дальше: сохранит и сразу загрузит игру",
+                    "Black screen, the game does not go on: saves and loads at once"),
+    "reload_fail": ("Здесь перезагрузить нельзя: сохраните и загрузите игру вручную",
+                    "Can not reload here: save and load the game by hand"),
+    "g_btn": ("Персонажи: пол и имена…", "Characters: gender and names..."),
+    "g_title": ("Персонажи: пол и имена", "Characters: gender and names"),
+    "g_sec": ("Пол того, кто говорит", "Gender of the one who speaks"),
+    "g_hint": ("Google не знает, кто говорит, и у девушки выходит «я устал». Скрипт может подсказать ему, кто "
+               "говорит, — будет «я устала».",
+               "Google does not know who speaks, and a girl says \"I was tired\" as a man would. The script can tell "
+               "Google who speaks."),
+    "g_off": ("Не учитывать", "Do not use"),
+    "g_ask_mode": ("Спрашивать меня", "Ask me"),
+    "g_auto": ("По имени", "By the name"),
+    "g_h_off": ("Переводится как раньше, без учёта пола.", "Translated as before, without the gender."),
+    "g_h_ask": ("При первой реплике нового персонажа с «я» или «ты» появится вопрос: девушка, парень или это вы.",
+                "At the first line of a new character with I / you a question comes up: a girl, a guy or you."),
+    "g_h_auto": ("Пол угадывается по имени: Claire, Mom — девушка; Bob, Mr. Smith — парень; незнакомое имя не "
+                 "учитывается.",
+                 "The gender is guessed by the name: Claire, Mom - a girl; Bob, Mr. Smith - a guy; an unknown name is "
+                 "not used."),
+    "g_nolang": ("Для этого языка не нужно (или игра не на английском)",
+                 "Not needed for this language (or the game is not in English)"),
+    "g_player": ("Главный герой (вы):", "The main character (you):"),
+    "g_male": ("парень", "a guy"),
+    "g_female": ("девушка", "a girl"),
+    "g_unset": ("не указан", "not set"),
+    "g_me": ("это я", "it is me"),
+    "g_unknown": ("не знаю", "do not know"),
+    "g_autot": ("по имени", "by the name"),
+    "g_list": ("Персонажи этой игры (%d)…", "Characters of this game (%d)..."),
+    "g_none": ("Пока не видно, кто говорит: имена появятся с первыми репликами.",
+               "Who speaks is not seen yet: the names come with the first lines."),
+    "gl_title": ("Персонажи этой игры", "Characters of this game"),
+    "gl_hint": ("Нажмите на имя, чтобы сменить: девушка → парень → это я → не знаю",
+                "Tap a name to change it: a girl - a guy - it is me - do not know"),
+    "n_sec": ("Имена персонажей внутри реплик", "Names of characters inside lines"),
+    "n_off": ("Не исправлять", "Do not fix"),
+    "n_on": ("Исправлять", "Fix"),
+    "n_hint": ("Google иногда понимает имя как слово: «Violet, come here» → «Фиолетовая, иди сюда». Если исправлять — "
+               "такая реплика переводится ещё раз, с именем: «Вайолет, иди сюда».",
+               "Google sometimes takes a name for a word: \"Violet, come here\" becomes \"Purple, come here\". To fix "
+               "it, such a line is translated again with the name kept."),
+    "g_q_player": ("Кто вы в этой игре (главный герой)?", "Who are you in this game (the main character)?"),
+    "g_q_char": ("Кто это:", "Who is it:"),
+    "g_skip": ("неважно", "does not matter"),
+    "g_q_hint": ("Чтобы перевод говорил «я устала» или «я устал», как сказал бы этот персонаж. Поменять потом: «Ещё…» "
+                 "→ «Персонажи: пол и имена»",
+                 "So that the translation says \"I was tired\" the way she or he would. Change later: More... - "
+                 "Characters: gender and names"),
+    "g_auto_btn": ("Не спрашивать — по имени", "Do not ask: by the name"),
+    "g_q_hint_p": ("Чтобы вам говорили «ты готова» или «ты готов», а вы сами — «я устала» или «я устал». Поменять "
+                   "потом: «Ещё…» → «Персонажи: пол и имена»",
+                   "So that the translation says \"you are ready\" to you and \"I was tired\" for you the right way. "
+                   "Change later: More... - Characters: gender and names"),
+    # --- только браузер (HTML) ---
+    "original": ("Оригинал", "Original"),
+    "pill_t": ("Перевод: язык, обновить, состояние", "Translation: language, refresh, status"),
+    "fav": ("Часто выбирают", "Popular"),
+    "all": ("Все языки Google", "All Google languages"),
+    "export_hint": ("Всё, что этот браузер перевёл сам, — в файл .json, чтобы добавить в файл игры на ПК (-i / "
+                    "--import)",
+                    "Everything this browser translated by itself goes into a .json file, to add it to the game file "
+                    "on a PC (-i / --import)"),
+    "fix_hint": ("Нажмите эту кнопку, а потом на фразу в игре — и впишите свой перевод. Он запоминается, «Перевести "
+                 "заново» его не трогает",
+                 "Press this button, then tap a phrase in the game and type your own translation. It is remembered, "
+                 "and “Translate again” does not touch it"),
+    "marks_hint_web": ("⟦0⟧…⟦1⟧ — ссылки и выделение, ⟦n⟧ — числа и значки: оставьте все метки, их можно "
+                       "переставлять.",
+                       "⟦0⟧…⟦1⟧ are links and formatting, ⟦n⟧ are numbers and icons: keep every mark, they may be "
+                       "moved."),
+    "marks_bad": ("Не хватает меток ⟦n⟧ (или они повторяются) — так сохранить нельзя",
+                  "Some ⟦n⟧ marks are missing (or repeated) — it can not be saved like this"),
+    "why": ("Почему не отвечают", "Why they do not answer"),
+    "busy": ("Перевод… {n}", "Translating… {n}"),
+    "unavail": ("Перевод недоступен: {t}", "Translation unavailable: {t}"),
+    "redo_done": ("Перевод на экране обновлён. Фраз: {n}, изменилось: {m}",
+                  "The translation on the screen is renewed. Phrases: {n}, changed: {m}"),
+    "redo_n": ("Перевожу заново то, что на экране (фраз: {n})…",
+               "Translating again what is on the screen ({n} phrases)…"),
+    "part_late": ("часть текста пока без перевода: переводчик не ответил. «⟳ Обновить» — попробовать снова",
+                  "some text is not translated yet: the translator did not answer. “Refresh translation” tries again"),
+    "late": ("переводчик не ответил — повторю через минуту",
+             "the translator did not answer — will try again in a minute"),
+    "badlang_n": ("Google не знает язык «{l}». Выберите другой язык или проверьте код",
+                  "Google does not know the language “{l}”. Choose another language or check the code"),
+    "w429": ("Google просит подождать (слишком много запросов)", "Google asks to wait (too many requests)"),
+    "w403": ("Google отказал в доступе", "Google refused access"),
+    "wnet": ("нет связи или Google не пускает браузер", "no connection, or Google does not let the browser in"),
+    "wtimeout": ("не ответил вовремя", "did not answer in time"),
+    "wbad": ("пустой или непонятный ответ", "an empty or unclear answer"),
+    "w5xx": ("сбой на стороне Google", "a failure on Google's side"),
+    "wother": ("другая ошибка", "another error"),
+    "gdown_n": ("Google не отвечает или не пускает браузер. «⟳ Обновить» — попробовать снова",
+                "Google does not answer or does not let the browser in. “Refresh translation” tries again"),
+    "gdown": ("нет связи с Google — повторю через минуту", "no connection to Google — will try again in a minute"),
+    "none_screen": ("На экране нет переведённого текста", "There is no translated text on the screen"),
+    "all_done": ("Всё на экране уже переведено", "Everything on the screen is already translated"),
+    "tap": ("Нажмите на фразу, перевод которой нужно исправить", "Tap the phrase whose translation you want to fix"),
+    "no_here": ("Здесь нет переведённого текста — нажмите на другую фразу",
+                "There is no translated text here — tap another phrase"),
+    "cant_fix": ("Эту подпись исправить не получится", "This label can not be fixed"),
+    "will_be": ("Будет: {t}", "Result: {t}"),
+    "srv_eng": ("переводчик: {e}", "translator: {e}"),
+    "not_probed": ("Google: серверы ещё не проверены", "Google: the servers are not checked yet"),
+    "retry_in": ("проверю снова через {m} мин", "will check again in {m} min"),
+    "nothing_save": ("Сохранять пока нечего: новых переводов в этом браузере нет (встроенные уже в файле игры)",
+                     "Nothing to save yet: this browser has no new translations (the built-in ones are already in the "
+                     "game file)"),
+    "file_name": ("переводы", "translations"),
+    "saved_n": ("Сохранено переводов: {n} (файл «{f}»). На ПК: python RUT.py <игра> -i <этот файл>",
+                "Translations saved: {n} (file “{f}”). On a PC: python RUT.py <game> -i <this file>"),
+    "save_fail": ("Браузер не дал сохранить файл", "The browser did not let the file be saved"),
+    "errs_n": ("Ошибок в игре: {n} — подробности: «Ещё…» → «Отчёт для автора скрипта»",
+               "Game errors: {n} — details in “Report for the developer”"),
+}
+
+
+def ui_words(lang):
+    """Подписи панели на языке lang (0 — русский, 1 — английский); RUT.py → настоящее имя файла."""
+    return {k: v[lang].replace("python RUT.py", "python " + PROG_CMD) for k, v in UI_TEXT.items()}
+
+
+ERR_JS = r'''/* === RUT: ошибки игры — для отчёта («Отчёт для автора скрипта» в панели перевода или Alt+R) === */
+(function () {
+	"use strict";
+	if (window.__rutErr) { return; }
+	var E = window.__rutErr = { list: [], over: 0, t0: Date.now(), hooks: [], build: null, server: "" };
+	var SEEN = typeof WeakSet !== "undefined" ? new WeakSet() : null, T = null;
+	function pad(n) { return (n < 10 ? "0" : "") + n; }
+	E.time = function (t) { var d = new Date(t); return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()); };
+	E.date = function (t) { var d = new Date(t); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + E.time(t); };
+	E.scrub = function (t) {  // путь к игре на диске (C:/Users/Имя/…) — без имени пользователя
+		return String(t == null ? "" : t).replace(/file:\/\/\/?[^\s)'"<>]*\/([^\/\s)'"<>]+\/[^\/\s)'"<>]+)/gi, "file:///\u2026/$1")
+			.replace(/\b[A-Za-z]:[\\\/]+Users[\\\/]+[^\\\/\s]+/gi, "C:\\Users\\\u2026").replace(/\/(home|Users)\/[^\/\s]+/g, "/$1/\u2026");
+	};
+	E.passage = function () {  // пассаж SugarCube, на котором случилась ошибка
+		try { var S = window.SugarCube && window.SugarCube.State; if (S && S.passage) { return String(S.passage); } } catch (e) { /* нет */ }
+		return "";
+	};
+	E.add = function (kind, msg, where, stack, src) {
+		msg = E.scrub(msg).replace(/\s+/g, " ").trim().slice(0, 700);
+		where = E.scrub(where);
+		var key = kind + "\u0001" + msg + "\u0001" + where, L = E.list, i, core = msg.replace(/^Uncaught\s+/, "");
+		for (i = 0; i < L.length; i++) {
+			if (L[i].key === key) { L[i].n++; L[i].last = Date.now(); return; }
+			if ((kind === "js" || kind === "promise") && L[i].kind === "alert" && !L[i].where && core.length > 8 && L[i].msg.indexOf(core) >= 0) {
+				L[i].where = where;  // SugarCube показал её окном alert — одна запись, с местом и стеком
+				L[i].stack = E.scrub(stack).slice(0, 2500);
+				return;
+			}
+		}
+		if (L.length >= 60) { E.over++; return; }
+		var it = { key: key, kind: kind, msg: msg, where: where, stack: E.scrub(stack).slice(0, 2500), src: E.scrub(src).slice(0, 2000),
+			n: 1, t: Date.now(), last: Date.now(), passage: E.passage() };
+		L.push(it);
+		for (i = 0; i < E.hooks.length; i++) { try { E.hooks[i](it); } catch (e) { /* не мешаем игре */ } }
+	};
+	E.count = function () { return E.list.filter(function (x) { return x.kind !== "load"; }).length; };
+	try {
+		window.addEventListener("error", function (ev) {
+			var t = ev && ev.target;
+			if (t && t !== window && t.nodeType === 1) {  // не загрузилась картинка, скрипт, стиль
+				E.add("load", String(t.nodeName).toLowerCase() + ": " + (t.currentSrc || t.src || t.href || ""), "", "", "");
+				return;
+			}
+			var e = ev && ev.error;
+			E.add("js", (ev && ev.message) || String(e || "?"), (ev && ev.filename || "") + (ev && ev.lineno ? ":" + ev.lineno + ":" + (ev.colno || 0) : ""),
+				e && e.stack || "", "");
+		}, true);
+		window.addEventListener("unhandledrejection", function (ev) {
+			var r = ev && ev.reason;
+			E.add("promise", r && r.message || String(r), "", r && r.stack || "", "");
+		});
+	} catch (e) { /* старый браузер */ }
+	try {
+		var ce = console.error;
+		if (typeof ce === "function") {
+			console.error = function () {
+				try {
+					var a = Array.prototype.slice.call(arguments), st = "";
+					a.forEach(function (x) { if (x && x.stack) { st = String(x.stack); } });
+					E.add("console", a.map(function (x) {
+						if (x && x.message) { return String(x.message); }
+						if (x && typeof x === "object") { try { return JSON.stringify(x).slice(0, 300); } catch (e) { return String(x); } }
+						return String(x);
+					}).join(" "), "", st, "");
+				} catch (e) { /* не мешаем игре */ }
+				return ce.apply(console, arguments);
+			};
+		}
+	} catch (e) { /* нельзя */ }
+	try {  // SugarCube сообщает о части ошибок окном alert («Apologies! …», ошибка в Story JavaScript)
+		var al = window.alert;
+		if (typeof al === "function") {
+			window.alert = function (m) {
+				try { if (/error|ошибк/i.test(String(m))) { E.add("alert", String(m), "", "", ""); } } catch (e) { /* не мешаем игре */ }
+				return al.apply(window, arguments);
+			};
+		}
+	} catch (e) { /* нельзя */ }
+	/* ошибки в тексте пассажа: SugarCube показывает их на месте (Error: <<if>>: …), Harlowe — <tw-error> */
+	E.scan = function () {
+		T = null;
+		var els;
+		try { els = document.querySelectorAll(".error-view, span.error[title], tw-error"); } catch (e) { return; }
+		for (var i = 0; i < els.length; i++) {
+			var el = els[i];
+			if (SEEN ? SEEN.has(el) : el.__rutSeen) { continue; }
+			if (SEEN) { SEEN.add(el); } else { el.__rutSeen = 1; }
+			if (el.parentNode && el.parentNode.closest && el.parentNode.closest(".error-view")) { continue; }
+			var m = el.matches && el.matches(".error-view") ? (el.querySelector(".error") || el) : el;
+			var s = el.querySelector ? el.querySelector(".error-source, pre") : null;
+			E.add("macro", m.textContent, "", "", s ? s.textContent : (el.getAttribute("title") || ""));
+		}
+	};
+	function later() { if (!T) { T = setTimeout(E.scan, 400); } }
+	(function watch() {
+		if (!document.body) { document.addEventListener("DOMContentLoaded", watch); return; }
+		try { if (typeof MutationObserver !== "undefined") { new MutationObserver(later).observe(document.body, { childList: true, subtree: true }); } } catch (e) { /* нет */ }
+		later();
+	})();
+	E.text = function () {
+		var KIND = { js: "ошибка JavaScript", promise: "ошибка JavaScript (promise)", console: "console.error",
+			macro: "ошибка в тексте пассажа (макрос)", load: "не загрузился файл", alert: "сообщение об ошибке (alert)" };
+		var out = [], L = E.list;
+		out.push("ОШИБКИ ИГРЫ: " + (L.length ? L.length + (E.over ? " (и ещё " + E.over + " разных — не записаны)" : "") : "нет"));
+		L.forEach(function (it, i) {
+			out.push("[" + (i + 1) + "] " + E.time(it.t) + (it.n > 1 ? " \u00D7" + it.n + " (последняя в " + E.time(it.last) + ")" : "") +
+				" " + (KIND[it.kind] || it.kind) + ": " + it.msg);
+			if (it.passage) { out.push("    пассаж: " + it.passage); }
+			if (it.where) { out.push("    где: " + it.where); }
+			if (it.src) { out.push("    код: " + it.src.replace(/\r?\n/g, "\n          ")); }
+			if (it.stack) { out.push("    стек:\n      " + it.stack.split("\n").slice(0, 12).join("\n      ")); }
+		});
+		return out.join("\n");
+	};
+	E.env = function () {  // игра, движок, браузер
+		var v = "";
+		try { var S = window.SugarCube; if (S && S.version) { v = S.version.short ? S.version.short() : String(S.version); if (!/sugarcube/i.test(v)) { v = "SugarCube " + v; } } } catch (e) { /* нет */ }
+		if (!v && document.querySelector("tw-story")) { v = "Harlowe (или другой формат Twine)"; }
+		return ["Игра: " + (document.title || "?") + (v ? " · " + v : ""), "Адрес: " + E.scrub(location.href.split("#")[0]),
+			"Браузер: " + navigator.userAgent, "Экран: " + window.innerWidth + "\u00D7" + window.innerHeight];
+	};
+	E.download = function (text, name) {
+		try {
+			var blob = new Blob([text], { type: "text/plain;charset=utf-8" }), a = document.createElement("a");
+			a.href = URL.createObjectURL(blob);
+			a.download = name;
+			a.style.display = "none";
+			document.body.appendChild(a);
+			a.click();
+			setTimeout(function () { URL.revokeObjectURL(a.href); if (a.parentNode) { a.parentNode.removeChild(a); } }, 5000);
+			return true;
+		} catch (e) { return false; }
+	};
+	/* окно с отчётом: прочитать, сохранить в файл или скопировать (на телефоне сохранение файла бывает недоступно) */
+	E.open = function () {
+		if (!E.build || !document.body) { return; }
+		var old = document.querySelector(".rut-report");
+		if (old) { old.parentNode.removeChild(old); }
+		var text;
+		try { text = E.build(); } catch (e) { text = "RUT REPORT\nНе удалось собрать отчёт: " + e + "\n\n" + E.text(); }
+		var box = document.createElement("div"), stop = function (ev) { ev.stopPropagation(); };
+		box.className = "rut-report notranslate";
+		box.setAttribute("translate", "no");
+		box.setAttribute("style", "position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:100002;width:min(46em,94vw);" +
+			"max-height:88vh;display:flex;flex-direction:column;gap:6px;background:#15161c;color:#eee;padding:10px;border-radius:8px;" +
+			"box-shadow:0 4px 24px rgba(0,0,0,.7);border:1px solid rgba(255,255,255,.2);font:13px/1.35 sans-serif;text-align:left");
+		["keydown", "keyup", "keypress", "click", "mousedown", "touchstart", "wheel"].forEach(function (t) { box.addEventListener(t, stop); });
+		var h = document.createElement("div");
+		h.textContent = "Отчёт для автора скрипта (ошибки игры и перевода)";
+		h.setAttribute("style", "font-weight:bold");
+		var ta = document.createElement("textarea");
+		ta.value = text;
+		ta.readOnly = true;
+		ta.setAttribute("style", "flex:0 1 auto;min-height:8em;height:60vh;width:100%;box-sizing:border-box;font:12px/1.3 monospace;color:#ddd;background:#0c0d11;border:1px solid #444;white-space:pre-wrap;word-break:break-word");
+		var msg = document.createElement("div");
+		msg.setAttribute("style", "font-size:12px;opacity:.85;white-space:pre-wrap");
+		var row = document.createElement("div");
+		row.setAttribute("style", "display:flex;gap:6px;flex-wrap:wrap");
+		var btn = function (label, fn) {
+			var b = document.createElement("button");
+			b.type = "button";
+			b.textContent = label;
+			b.setAttribute("style", "flex:1;min-width:8em;padding:.35em .6em;font:inherit;color:#eee;background:#3a4a7a;border:1px solid #5a6aa0;border-radius:4px;cursor:pointer");
+			b.addEventListener("click", fn);
+			row.appendChild(b);
+		};
+		btn("\u2B07 Сохранить в файл", function () {
+			var local = function () {
+				msg.textContent = E.download(text, "rut_report.txt") ? "Файл rut_report.txt — в папке загрузок браузера. Пришлите его вместе с вопросом."
+					: "Браузер не дал сохранить файл — нажмите «Копировать» и вставьте текст в сообщение.";
+			};
+			if (!E.server) { local(); return; }
+			try {  // игра открыта через окно скрипта (-c): файл — рядом с игрой
+				var x = new XMLHttpRequest();
+				x.open("POST", E.server, true);
+				x.setRequestHeader("Content-Type", "application/json");
+				x.onload = function () {
+					var d = null;
+					try { d = JSON.parse(x.responseText); } catch (e) { d = null; }
+					if (x.status === 200 && d && d.path) { msg.textContent = "Сохранено: " + d.path; } else { local(); }
+				};
+				x.onerror = local;
+				x.send(JSON.stringify({ text: text }));
+			} catch (e) { local(); }
+		});
+		btn("\u2398 Копировать", function () {
+			ta.focus();
+			ta.select();
+			var ok = false;
+			try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+			if (!ok && navigator.clipboard) { navigator.clipboard.writeText(text).then(function () { msg.textContent = "Скопировано."; }, function () { /* нет */ }); }
+			msg.textContent = ok ? "Скопировано." : "Текст выделен — скопируйте его (Ctrl+C или долгое нажатие).";
+		});
+		btn("\u2715 Закрыть", function () { if (box.parentNode) { box.parentNode.removeChild(box); } });
+		box.appendChild(h);
+		box.appendChild(ta);
+		box.appendChild(row);
+		box.appendChild(msg);
+		document.body.appendChild(box);
+	};
+	document.addEventListener("keydown", function (ev) {  // Alt+R — отчёт
+		if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.code === "KeyR" || /^[rк]$/i.test(ev.key || "")) && E.build) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			E.open();
+		}
+	}, true);
+})();
+'''
+
+
+LIVE_JS = r'''/* === RUT: перевод на лету (-l / --live, -c / --console-live) ===
    Переводит уже показанный на экране текст. Код игры, переменные и ссылки не меняются:
    ссылки и кнопки остаются теми же элементами, меняются только надписи на них.
-   В боковой панели: выбор языка и кнопка «Обновить перевод». */
+   В боковой панели: выбор языка и кнопка «⟳ Обновить». */
 (function () {
 	"use strict";
 	if (window.__rutLive) { return; }
@@ -5260,7 +5922,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 	var WORD = /[A-Za-z]{2}/;
 	var CYR_LANGS = { ru: 1, uk: 1, be: 1, bg: 1, sr: 1, mk: 1, kk: 1, ky: 1, tg: 1, mn: 1, tt: 1 };
 	var LANG_RE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?$/;
-	var FAV = ["ru", "uk", "be", "pl", "cs", "de", "fr", "es", "it", "pt", "tr", "kk", "zh-CN", "ja", "ko"];
+	var FAV = C.fav || ["ru"];  // «Часто выбирают» — тот же список, что в Ren'Py (LIVE_FAV в скрипте)
 	/* языки Google: код, название по-русски, самоназвание */
 	var GLANGS = [["af", "Африкаанс", "Afrikaans"], ["sq", "Албанский", "Shqip"], ["am", "Амхарский", "አማርኛ"],
 		["ar", "Арабский", "العربية"], ["hy", "Армянский", "Հայերեն"], ["as", "Ассамский", "অসমীয়া"], ["ay", "Аймара", "Aymar aru"],
@@ -5303,66 +5965,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 	var GL = Object.create(null);
 	GLANGS.forEach(function (x) { GL[x[0].toLowerCase()] = x; });
 	/* --- подписи нашей панели: на языке, который сейчас на экране (оригинал игры — на её языке) --- */
-	var UIS = {
-		original: ["Оригинал", "Original"], orig_short: ["оригинал", "original"], label: ["Перевод", "Translation"],
-		pill_t: ["Перевод: язык, обновить, состояние", "Translation: language, refresh, status"],
-		fav: ["Часто выбирают", "Popular"], all: ["Все языки Google", "All Google languages"],
-		own: ["Свой код языка…", "Other language code…"], code_ph: ["код языка: hy, ka, he…", "language code: hy, ka, he…"],
-		code_bad: ["не понял код — пример: hy, ka, he", "unknown code — for example hy, ka, he"],
-		refresh: ["Обновить перевод", "Refresh translation"], refresh_short: ["Обновить", "Refresh"],
-		refresh_t: ["Повторить то, что не перевелось (например, пропала связь), и заново проверить серверы Google",
-			"Retry what was not translated (for example, the connection dropped) and check the Google servers again"],
-		redo: ["Перевести страницу заново", "Translate the page again"],
-		redo_t: ["Если перевод на экране получился странным: каждая фраза этой страницы переводится ещё раз отдельно, новый вариант запоминается вместо старого",
-			"If the translation on the screen looks odd: every phrase of this page is translated again separately, the new variant replaces the old one"],
-		fix: ["Исправить фразу", "Fix a phrase"],
-		fix_t: ["Нажмите эту кнопку, а потом на фразу в игре — и впишите свой перевод. Он запоминается, «Перевести страницу заново» его не трогает",
-			"Press this button, then tap a phrase in the game and type your own translation. It is remembered, and “Translate the page again” does not touch it"],
-		export: ["Сохранить переводы в файл", "Save translations to a file"],
-		export_t: ["Всё, что этот браузер перевёл сам, — в файл .json, чтобы добавить в файл игры на ПК (-i / --import)",
-			"Everything this browser translated by itself goes into a .json file, to add it to the game file on a PC (-i / --import)"],
-		why: ["Почему не отвечают", "Why they do not answer"], busy: ["Перевод… {n}", "Translating… {n}"],
-		unavail: ["Перевод недоступен: {t}", "Translation unavailable: {t}"],
-		redo_done: ["Страница переведена заново. Фраз: {n}, изменилось: {m}", "The page is translated again. Phrases: {n}, changed: {m}"],
-		srv_down: ["окно скрипта не отвечает — перевожу напрямую через Google", "the script window does not answer — translating directly via Google"],
-		part_late: ["часть текста пока без перевода: переводчик не ответил. «Обновить перевод» — попробовать снова",
-			"some text is not translated yet: the translator did not answer. “Refresh translation” tries again"],
-		late: ["переводчик не ответил — повторю через минуту", "the translator did not answer — will try again in a minute"],
-		badlang_n: ["Google не знает язык «{l}». Выберите другой язык или проверьте код", "Google does not know the language “{l}”. Choose another language or check the code"],
-		badlang: ["Google не знает язык «{l}»", "Google does not know the language “{l}”"],
-		w429: ["Google просит подождать (слишком много запросов)", "Google asks to wait (too many requests)"],
-		w403: ["Google отказал в доступе", "Google refused access"],
-		wnet: ["нет связи или Google не пускает браузер", "no connection, or Google does not let the browser in"],
-		wtimeout: ["не ответил вовремя", "did not answer in time"], wbad: ["пустой или непонятный ответ", "an empty or unclear answer"],
-		w5xx: ["сбой на стороне Google", "a failure on Google's side"], wother: ["другая ошибка", "another error"],
-		gdown_n: ["Google не отвечает или не пускает браузер. «Обновить перевод» — попробовать снова",
-			"Google does not answer or does not let the browser in. “Refresh translation” tries again"],
-		gdown: ["нет связи с Google — повторю через минуту", "no connection to Google — will try again in a minute"],
-		orig_first: ["Сейчас показан оригинал — сначала выберите язык", "The original is shown — choose a language first"],
-		none_screen: ["На экране нет переведённого текста", "There is no translated text on the screen"],
-		redo_n: ["Перевожу страницу заново (фраз: {n})…", "Translating the page again ({n} phrases)…"],
-		orig_shown: ["Показан оригинал", "The original is shown"],
-		all_done: ["Всё на экране уже переведено", "Everything on the screen is already translated"],
-		tap: ["Нажмите на фразу, перевод которой нужно исправить", "Tap the phrase whose translation you want to fix"],
-		cancel: ["Отмена", "Cancel"], no_here: ["Здесь нет переведённого текста — нажмите на другую фразу", "There is no translated text here — tap another phrase"],
-		fix_saved: ["Исправление сохранено", "The fix is saved"], cant_fix: ["Эту подпись исправить не получится", "This label can not be fixed"],
-		fix_title: ["Исправить перевод", "Fix the translation"], orig_lbl: ["Оригинал:", "Original:"], tr_lbl: ["Перевод:", "Translation:"],
-		marks_hint: ["⟦0⟧…⟦1⟧ — ссылки и выделение, ⟦n⟧ — числа и значки: оставьте все метки, их можно переставлять.",
-			"⟦0⟧…⟦1⟧ are links and formatting, ⟦n⟧ are numbers and icons: keep every mark, they may be moved."],
-		marks_bad: ["Не хватает меток ⟦n⟧ (или они повторяются) — так сохранить нельзя", "Some ⟦n⟧ marks are missing (or repeated) — it can not be saved like this"],
-		will_be: ["Будет: {t}", "Result: {t}"], google_back: ["Вернуть перевод Google", "Restore the Google translation"],
-		save: ["Сохранить", "Save"], via_srv: ["Через окно скрипта", "Via the script window"],
-		srv_eng: ["переводчик: {e}", "translator: {e}"], not_probed: ["Google: серверы ещё не проверены", "Google: the servers are not checked yet"],
-		probing: ["Проверяю серверы Google…", "Checking the Google servers…"],
-		eps: ["Google: {a} из {b} серверов отвечают", "Google: {a} of {b} servers answer"],
-		retry_in: ["проверю снова через {m} мин", "will check again in {m} min"],
-		nothing_save: ["Сохранять пока нечего: новых переводов в этом браузере нет (встроенные уже в файле игры)",
-			"Nothing to save yet: this browser has no new translations (the built-in ones are already in the game file)"],
-		file_name: ["переводы", "translations"],
-		saved_n: ["Сохранено переводов: {n} (файл «{f}»). На ПК: python sugarcube_translate.py <игра> -i <этот файл>",
-			"Translations saved: {n} (file “{f}”). On a PC: python sugarcube_translate.py <game> -i <this file>"],
-		save_fail: ["Браузер не дал сохранить файл", "The browser did not let the file be saved"]
-	};
+	var UIS = C.uis || {};  // подписи панели: та же таблица, что у Ren'Py (UI_TEXT в скрипте)
 	var UI_MT = Object.create(null), uiMtBusy = Object.create(null);  // язык → подписи, переведённые машинно с английского
 	function uiLang() { return LANG === "off" ? SRC : LANG; }
 	function uiBase() { return String(uiLang()).split("-")[0].toLowerCase(); }
@@ -5377,7 +5980,8 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 				if (m && typeof m[k] === "string") { t = m[k]; } else if (!m) { uiMt(uiLang()); }
 			}
 		}
-		if (vars) { Object.keys(vars).forEach(function (v) { t = t.split("{" + v + "}").join(String(vars[v])); }); }
+		if (Array.isArray(vars)) { var vi = 0; t = t.replace(/%[ds]/g, function () { return String(vars[vi++]); }); }
+		else if (vars) { Object.keys(vars).forEach(function (v) { t = t.split("{" + v + "}").join(String(vars[v])); }); }
 		return t;
 	}
 	function uiMt(lang) {
@@ -5424,6 +6028,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		if (sel) { fillSelect(); }
 		showStatus();
 		pillSync();
+		moreSync();
 	}
 	var DONE = new WeakSet();      // текстовые узлы, которые уже наши (переведены)
 	var HANDLED = new WeakSet();   // содержимое пассажа, обработанное при показе
@@ -5503,6 +6108,8 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		if (n.getAttribute && n.getAttribute("translate") === "no") { return true; }
 		var cl = n.classList;
 		if (cl && (cl.contains("notranslate") || cl.contains("rut-skip") || cl.contains("rut-badge") || cl.contains("rut-panel"))) { return true; }
+		if (cl && (cl.contains("error-view") || (cl.contains("error") && n.hasAttribute("title")))) { return true; }  // ошибки игры — как есть (для отчёта)
+		if (up(n) === "TW-ERROR") { return true; }
 		try { return !!(EXTRA_NO && n.matches && n.matches(EXTRA_NO)); } catch (e) { return false; }
 	}
 	function tiny(n) { return (n.textContent || "").trim().length <= 1; }  // «1», «q» — подписи клавиш и т.п.
@@ -6046,7 +6653,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 
 	/* --- очередь запросов --- */
 	var waiting = Object.create(null), sendQ = [], pumpT = null, inflight = 0, pendingPassage = 0, waitTimer = null, force = false;
-	var REDO = Object.create(null), redoLeft = 0, redoChanged = 0, redoTotal = 0;  // «Перевести страницу заново»
+	var REDO = Object.create(null), redoLeft = 0, redoChanged = 0, redoTotal = 0;  // «Перевести заново»
 	var RETRY = Object.create(null);  // фраза с испорченными метками — ещё раз отдельно, мимо кэша
 	var RETRIED = Object.create(null);
 	var redoRuns = false, redoRunsN = 0;  // «заново»: развалившиеся фразы собираются и переводятся целиком
@@ -6346,7 +6953,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		var n = 0, cands = [];
 		var single = function (run, st) {
 			var K = keyInfo(st, LANG).key, M = mem(), hasCore = K !== st.core && typeof M[st.core] === "string";
-			if (redoRuns) {  // «Перевести страницу заново»: мимо кэша, по одной фразе
+			if (redoRuns) {  // «Перевести заново»: мимо кэша, по одной фразе
 				if (!waiting[K]) { REDO[K] = 1; redoRunsN++; }
 				need(K, { run: run, key: st.core, k: K, passage: false, st: st });
 				return;
@@ -6460,7 +7067,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 				if (!err) { try { d = JSON.parse(txt); } catch (e) { d = null; } }
 				if (!d || !d.t) {  // окно скрипта закрыто — переводим прямо из браузера
 					serverDownUntil = Date.now() + 30000;
-					problem("srv_down");
+					problem("st_server_down");
 					if (!probed) { probeAll(); }
 					direct(keys, lang, f, redo, cb);
 					return;
@@ -6488,7 +7095,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 	}
 	function badLang(lang) {
 		note(U("badlang_n", { l: lang }));
-		problem("badlang", { l: lang });
+		problem("st_badlang", [lang]);
 		var r = recent();
 		if (r.indexOf(lang) >= 0) {  // неверный код не держим в списке
 			store("rut-live-langs", JSON.stringify(r.filter(function (c) { return c !== lang; })));
@@ -6498,16 +7105,13 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 
 	/* Google из браузера: 19 адресов. Перед игрой проверяем, какие отвечают; запросы идут по кругу на
 	   рабочие (разные части пассажа — на разные адреса сразу); неответивший адрес отдыхает. */
-	var PA_KEY = "AIzaSyATBXajvzQLTDHEQbcpq0Ihe0vWDHmO520";
+	var PA_KEY = C.paKey || "";  // адреса и ключ — те же, что у модуля Ren'Py (GOOGLE_HOSTS в скрипте)
 	var DEPS = [], RR = 0, probed = false, probing = false;
 	function addEp(k, host, max, n) { DEPS.push({ k: k, host: host, max: max, n: n, until: 0, busy: 0, ok: null, i: DEPS.length }); }
-	["translate.googleapis.com", "translate.google.com", "clients5.google.com", "translate.google.com.ua", "translate.google.de"]
-		.forEach(function (h) { addEp("gtx", h, 4500, 60); });
-	addEp("pa", "translate-pa.googleapis.com", 4500, 100);
-	["translate.googleapis.com", "clients5.google.com", "translate.google.com"].forEach(function (h) { addEp("gtxt", h, 1500, 25); });
-	["clients5.google.com", "translate.googleapis.com", "translate.google.com", "clients1.google.com", "clients2.google.com",
-		"clients4.google.com", "clients6.google.com"].forEach(function (h) { addEp("dict", h, 1500, 25); });
-	["translate.googleapis.com", "translate.google.com", "clients5.google.com"].forEach(function (h) { addEp("gtxget", h, 1500, 25); });
+	(C.eps || [["gtx", "translate.googleapis.com"]]).forEach(function (x) {
+		var lim = (C.epLim || {})[x[0]] || [1500, 25];
+		addEp(x[0], x[1], lim[0], lim[1]);
+	});
 	function decodeHtml(t) { var ta = document.createElement("textarea"); ta.innerHTML = t; return ta.value; }
 	function escHtml(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 	function gtxText(txt) {
@@ -6663,18 +7267,172 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 			});
 		});
 	}
+	/* --- перевод наполовину: Google иногда оставляет предложение длинной фразы по-английски
+	   («Тьфу… Продолжай пускать слюни. But if you want another round…»). Такую фразу — ещё раз: отдельно,
+	   через translate-pa и по предложениям; остаётся лучший вариант. Не вышло — перевод запоминается с пометкой
+	   и переспрашивается один раз за игру (сбой Google мог быть временным). Так же, как скрипт на ПК. */
+	var LATW = /[A-Za-z][A-Za-z']+/g, PH_RE = /[⟦\[]\s*\d+\s*[⟧\]]/g, HTML_BITS = /<\/?[A-Za-z][^<>]{0,300}>|&#?\w{1,10};/g;
+	var TECH = /:\/\/|[@\/\\_]|\w\.\w/, NONLAT;
+	try { NONLAT = new RegExp("[^\\P{L}A-Za-z\\u00C0-\\u024F]+", "u"); }  // буквы другой письменности
+	catch (e) { NONLAT = /[Ͱ-ϿЀ-ԯ԰-֏֐-ۿऀ-෿฀-໿Ⴀ-ჿᄀ-ᇿ぀-ヿ㐀-鿿가-힯]+/; }
+	var WORDS = C.words || {};  // списки слов — общие со скриптом и модулем Ren'Py
+	var TITLE_SMALL = " " + (WORDS.small || []).join(" ") + " ";
+	var INTERJ = " " + (WORDS.interj || []).join(" ") + " ";
+	var HALF = Object.create(null), HALF_ASKED = Object.create(null), HST = { tried: 0, fixed: 0, left: 0, names: 0 };
+	function lowc(w) { return w.toLowerCase(); }
+	function plainRun(ws) {  // похоже на предложение, а не на имя или название («Call of Duty»)
+		if (ws.length < 3) { return false; }
+		var n = 0;
+		ws.forEach(function (w) {
+			var l = lowc(w);
+			if (w.length >= 3 && (w === l || w === w.toUpperCase()) && TITLE_SMALL.indexOf(" " + l + " ") < 0 &&
+				INTERJ.indexOf(" " + l + " ") < 0 && !/(.)\1\1/.test(l)) { n++; }
+		});
+		return n >= 2;
+	}
+	function noTech(s) {  // без меток, тегов, ссылок и имён файлов
+		return String(s).replace(PH_RE, " ").replace(HTML_BITS, " ").split(/\s+/).filter(function (t) { return t && !TECH.test(t); }).join(" ");
+	}
+	function leftover(src, res) {  // [сколько слов оригинала осталось в переводе как есть, сколько слов в оригинале]
+		var so = noTech(src).match(LATW) || [], sw = so.map(lowc);
+		if (sw.length < 4) { return [0, sw.length]; }
+		var rp = noTech(res), sset = Object.create(null), n = 0;
+		sw.forEach(function (w) { sset[w] = 1; });
+		if (NONLAT.test(rp)) {
+			rp.split(NONLAT).forEach(function (seg) {
+				var ws = (seg.match(LATW) || []).filter(function (w) { return sset[lowc(w)]; });
+				if (plainRun(ws)) { n += ws.length; }
+			});
+			return [n, sw.length];
+		}
+		var rw = (rp.match(LATW) || []).map(lowc);
+		if (rw.filter(function (w) { return sset[w]; }).length < 5) { return [0, sw.length]; }
+		var best = 0, end = 0, prev = [], cur, i, j;
+		for (j = 0; j <= rw.length; j++) { prev.push(0); }
+		for (i = 0; i < sw.length; i++) {
+			cur = [0];
+			for (j = 0; j < rw.length; j++) {
+				cur.push(sw[i] === rw[j] ? prev[j] + 1 : 0);
+				if (cur[j + 1] > best) { best = cur[j + 1]; end = i + 1; }
+			}
+			prev = cur;
+		}
+		return [best >= 5 && plainRun(so.slice(end - best, end)) ? best : 0, sw.length];
+	}
+	function partLeft(src, res) {  // от 3 слов оригинала подряд: пятая часть фразы или целое предложение (от 5 слов)
+		if (typeof res !== "string" || res.trim() === src.trim()) { return false; }
+		var x = leftover(src, res);
+		return x[0] >= 3 && (x[0] * 5 >= x[1] || x[0] >= 5);
+	}
+	function sameSent(src, res) {  // вся фраза — предложения (не имя) — вернулась без перевода
+		return typeof res === "string" && res.trim() === src.trim() && leftover(src, src)[0] > 0;
+	}
+	function untr(src, res, lang) {
+		var words = String(src).replace(PH_RE, " ").match(/[A-Za-z]{3,}/g);
+		if (!words) { return false; }
+		if (res.trim() === src.trim()) { return true; }
+		if (CYR_LANGS[String(lang).split("-")[0].toLowerCase()] && words.length >= 2 &&
+			!/[А-Яа-яЁёІіЇїЄєЎў]/.test(res.replace(PH_RE, " "))) { return true; }
+		return partLeft(src, res);
+	}
+	function worse(src, res, lang) {  // насколько плох перевод: 0 — хорош; потерянная метка — меньшее зло
+		if (typeof res !== "string" || !res.trim()) { return 1e7; }
+		var base = res.trim() === src.trim() ? 1e5 : !untr(src, res, lang) ? 0 : partLeft(src, res) ? leftover(src, res)[0] : 1e4;
+		return base * 2 + (marks(src) !== marks(res) ? 1 : 0);
+	}
+	function halfKey(key) { return key.indexOf("⟦98⟧") < 0 && !(HINFO[key] && HINFO[key].g); }  // не списки подписей
+	function halfBad(key, res) { return halfKey(key) && typeof res === "string" && (partLeft(key, res) || sameSent(key, res)); }
+	function halfSet(lang, key, on) {
+		var h = HALF[lang] || (HALF[lang] = Object.create(null));
+		if (on) { h[key] = 1; } else { delete h[key]; }
+	}
+	function splitSent(s) {  // ["предложение", "пробелы", "предложение", …]
+		var out = [], re = /[.!?…](\s+)(?=\S)/g, m, last = 0;
+		while ((m = re.exec(s))) { out.push(s.slice(last, m.index + 1), m[1]); last = m.index + 1 + m[1].length; }
+		out.push(s.slice(last));
+		return out;
+	}
+	function fixHalf(key, best, lang, cb, alone) {  // ещё раз: отдельно (alone — уже был один), через translate-pa, по предложениям
+		HST.tried++;
+		var take = function (r) { if (typeof r === "string" && r.trim() && worse(key, r, lang) < worse(key, best, lang)) { best = r; } };
+		var good = function () { return !halfBad(key, best); };
+		var bySent = function () {
+			var bits = splitSent(key);
+			if (bits.length < 3) { cb(best); return; }
+			var parts = bits.filter(function (x, i) { return i % 2 === 0; });
+			var join = function (got) {
+				if (!got || got.length !== parts.length || got.some(function (g) { return typeof g !== "string" || !g.trim(); })) { return; }
+				var cj = /^(zh|ja)$/i.test(String(lang).split("-")[0]), r = got[0];
+				for (var i = 1; i < got.length; i++) { var sp = bits[2 * i - 1]; r += (cj && !sp.replace(/ /g, "") ? "" : sp) + got[i]; }
+				take(r);
+			};
+			if (parts.length > 6) { google(parts, lang, function (o) { join(o); cb(best); }); return; }
+			var got = [], left = parts.length;
+			parts.forEach(function (p, j) {
+				google([p], lang, function (o) { got[j] = o && o[0]; if (--left === 0) { join(got); cb(best); } });
+			});
+		};
+		(alone ? function (k, l, fn) { fn(null); } : google)([key], lang, function (o) {
+			take(o && o[0]);
+			if (good()) { cb(best); return; }
+			var pa = paEp();
+			if (!pa) { bySent(); return; }
+			pa.busy++;
+			callEp(pa, [key], lang, function (r) {
+				pa.busy--;
+				take(r && r !== "split" ? r[0] : null);
+				if (good()) { cb(best); } else { bySent(); }
+			});
+		});
+	}
+	function halfDone(lang, key, before, best) {  // итог переспроса: запомнить (с пометкой, если всё ещё наполовину)
+		var still = halfBad(key, best);
+		HALF_ASKED[lang + "\u0001" + key] = 1;
+		halfSet(lang, key, still);
+		if (!still && halfBad(key, before)) { HST.fixed++; }
+		return still;
+	}
+	function reaskHalf(lang, key, old) {  // переведённое наполовину в прошлый раз — в фоне, один раз за игру
+		fixHalf(key, old, lang, function (best) {
+			var still = halfDone(lang, key, old, best);
+			if (best === old) { return; }
+			dbPut(lang, [[key, best, still]]);
+			var M = MEMS[lang];
+			if (!M || isManual(lang, key)) { return; }
+			M[key] = fixDoubles(key, best, lang);
+			if (lang !== LANG) { return; }
+			RECS.forEach(function (rec) {
+				var hit = rec.node ? rec.k.key === key : rec.group ? rec.group.key === key : (rec.kk || rec.key) === key || keyInfo(rec.st, lang).key === key;
+				if (hit && rec.lang === LANG && recLive(rec)) { rec.lang = null; showRec(rec); }
+			});
+		});
+	}
 	function direct(keys, lang, f, redo, cb) {
 		if (f) { DEPS.forEach(function (e) { e.until = 0; e.ok = e.ever ? true : null; }); }
-		var res = new Array(keys.length);
-		(redo ? function (k, fn) { fn([]); } : function (k, fn) { dbGet(lang, k, fn); })(keys, function (cached) {
+		var res = new Array(keys.length), prev = Object.create(null);  // prev — перевод наполовину из translate-pa
+		(redo ? function (k, fn) { fn([], []); } : function (k, fn) { dbGet(lang, k, fn); })(keys, function (cached, halfs) {
 			var todo = [];
-			for (var i = 0; i < keys.length; i++) { if (typeof cached[i] === "string") { res[i] = cached[i]; } else { todo.push(i); } }
+			for (var i = 0; i < keys.length; i++) {
+				if (typeof cached[i] !== "string") { todo.push(i); continue; }
+				res[i] = cached[i];
+				if (halfs[i]) {
+					halfSet(lang, keys[i], true);
+					if (!HALF_ASKED[lang + "\u0001" + keys[i]]) {
+						HALF_ASKED[lang + "\u0001" + keys[i]] = 1;
+						setTimeout(reaskHalf.bind(null, lang, keys[i], cached[i]), 1500);  // на экране — прежний перевод
+					}
+				}
+			}
 			if (!todo.length) { cb(res); return; }
 			var pa = paEp(), hIdx = pa ? todo.filter(function (i) { return HINFO[keys[i]] && toHtml(keys[i], HINFO[keys[i]]) !== null; }) : [];
 			if (hIdx.length) {  // с тегами — HTML-ом через translate-pa; что не вышло — как обычно, метками
 				paHtml(pa, hIdx.map(function (i) { return keys[i]; }), lang, function (out) {
 					var put = [], left = [];
-					hIdx.forEach(function (i, k) { if (typeof out[k] === "string" && out[k]) { res[i] = out[k]; put.push([keys[i], out[k]]); } else { left.push(i); } });
+					hIdx.forEach(function (i, k) {
+						var r = typeof out[k] === "string" && out[k] ? out[k] : null;
+						if (r && halfBad(keys[i], r)) { prev[i] = r; r = null; }  // наполовину — ещё раз, метками
+						if (r) { res[i] = r; put.push([keys[i], r]); } else { left.push(i); }
+					});
 					dbPut(lang, put);
 					var rest = todo.filter(function (i) { return hIdx.indexOf(i) < 0; }).concat(left);
 					if (!rest.length) { cb(res); return; }
@@ -6686,20 +7444,88 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		});
 		function plain(todo) {
 			google(todo.map(function (i) { return keys[i]; }), lang, function (out, why) {
+				if (!out) { plainDone(todo, out, why); return; }
+				namesFix(todo.map(function (i) { return keys[i]; }), out, lang, function (o2) { plainDone(todo, o2, why); });
+			});
+		}
+		function plainDone(todo, out, why) {
+			(function () {
 				if (!out) {
 					if (why === "lang") { badLang(lang); } else {
 						down(U("gdown_n"));
 						problem("gdown");
 					}
+					var keep = [];
+					todo.forEach(function (i) { if (prev[i]) { res[i] = prev[i]; keep.push([keys[i], prev[i], true]); halfSet(lang, keys[i], true); } });
+					dbPut(lang, keep);
 					cb(res);
 					return;
 				}
-				var put = [];
-				todo.forEach(function (i, k) { if (typeof out[k] === "string" && out[k]) { res[i] = out[k]; put.push([keys[i], out[k]]); } });
+				var put = [], bad = [];
+				todo.forEach(function (i, k) {
+					var r = typeof out[k] === "string" && out[k] ? out[k] : null;
+					if (prev[i] && worse(keys[i], prev[i], lang) <= worse(keys[i], r, lang)) { r = prev[i]; }
+					if (r && halfBad(keys[i], r)) { bad.push([i, r]); return; }
+					if (r) { res[i] = r; put.push([keys[i], r]); halfSet(lang, keys[i], false); }
+				});
 				dbPut(lang, put);
-				cb(res);
-			});
+				if (!bad.length) { cb(res); return; }
+				var left = bad.length;
+				bad.forEach(function (b) {
+					var i = b[0];
+					fixHalf(keys[i], b[1], lang, function (best) {
+						res[i] = best;
+						dbPut(lang, [[keys[i], best, halfDone(lang, keys[i], b[1], best)]]);
+						if (--left === 0) { cb(res); }
+					}, todo.length === 1 && !prev[i]);
+				});
+			})();
 		}
+	}
+	/* --- имена из глоссария (-g) внутри фраз: «Violet, come here!» — Google может принять имя за слово
+	   («Фиолетовая, иди сюда»). Нет имени в переводе — фраза ещё раз, с именем, уже написанным по-русски. --- */
+	var NAMES = C.names && C.names.t && C.names.t.length ? C.names : null;
+	var NAME_STOP = " " + (WORDS.nameStop || []).join(" ") + " ";
+	function nameHas(res, stem, cj) {
+		var lo = String(res).toLowerCase(), i = lo.indexOf(stem);
+		while (i >= 0) {
+			if (cj || i === 0 || !/[0-9A-Za-z\u00C0-\u024F\u0370-\u052F\u0590-\u06FF\u3040-\u9FFF\uAC00-\uD7AF]/.test(lo.charAt(i - 1))) { return true; }
+			i = lo.indexOf(stem, i + 1);
+		}
+		return false;
+	}
+	function nameProtect(src, res, lang) {  // фраза с именами, уже написанными на языке перевода (null — имена на месте)
+		if (!NAMES || typeof res !== "string" || String(lang).toLowerCase() !== NAMES.lang) { return null; }
+		var cj = /^(zh|ja)$/i.test(String(lang).split("-")[0]), spans = [];
+		NAMES.t.forEach(function (n) {
+			var tok = n[0];
+			if (src.indexOf(tok) < 0 || nameHas(res, n[2], cj)) { return; }
+			var re = new RegExp("(^|[^A-Za-z0-9_'\u2019-])(" + tok + ")(?![A-Za-z0-9_-])", "g"), m;
+			while ((m = re.exec(src))) {
+				var at = m.index + m[1].length, pre = src.slice(0, at).replace(/(\u27E6\d+\u27E7\s*)+$/, "").replace(/\s+$/, "");
+				if ((!pre || /[.!?\u2026"\u201C\u00AB(\-\u2014:]$/.test(pre)) && NAME_STOP.indexOf(" " + tok.toLowerCase() + " ") >= 0) { continue; }
+				spans.push([at, at + tok.length, n[1]]);
+			}
+		});
+		if (!spans.length) { return null; }
+		spans.sort(function (a, b) { return b[0] - a[0]; });
+		var out = src;
+		spans.forEach(function (x) { out = out.slice(0, x[0]) + x[2] + out.slice(x[1]); });
+		return out;
+	}
+	function namesFix(ks, out, lang, cb) {
+		var redo = [];
+		ks.forEach(function (k, j) { var p = nameProtect(k, out[j], lang); if (p !== null) { redo.push([j, p]); } });
+		if (!redo.length) { cb(out); return; }
+		google(redo.map(function (x) { return x[1]; }), lang, function (o) {
+			var o2 = out.slice();
+			if (o) {
+				redo.forEach(function (x, n) {
+					if (typeof o[n] === "string" && o[n].trim() && marks(ks[x[0]]) === marks(o[n])) { o2[x[0]] = o[n]; HST.names++; }
+				});
+			}
+			cb(o2);
+		});
 	}
 	function paEp() {  // адрес translate-pa (HTML), если он сейчас не отдыхает
 		var now = Date.now();
@@ -6755,18 +7581,18 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 			rq.onerror = function () { dbs[lang] = false; cb(null); };
 		} catch (e) { dbs[lang] = false; cb(null); }
 	}
-	function dbGet(lang, keys, cb) {
+	function dbGet(lang, keys, cb) {  // cb(переводы, пометки «наполовину»)
 		db(lang, function (d) {
-			var out = [], left = keys.length;
-			if (!d || !left) { cb(out); return; }
+			var out = [], hs = [], left = keys.length;
+			if (!d || !left) { cb(out, hs); return; }
 			try {
 				var s = d.transaction("t").objectStore("t");
 				keys.forEach(function (k, i) {
 					var r = s.get(k);
-					r.onsuccess = function () { out[i] = dbVal(r.result); if (--left === 0) { cb(out); } };
-					r.onerror = function () { if (--left === 0) { cb(out); } };
+					r.onsuccess = function () { out[i] = dbVal(r.result); hs[i] = !!(r.result && r.result.h); if (--left === 0) { cb(out, hs); } };
+					r.onerror = function () { if (--left === 0) { cb(out, hs); } };
 				});
-			} catch (e) { cb([]); }
+			} catch (e) { cb([], []); }
 		});
 	}
 	function dbVal(x) { return typeof x === "string" ? x : (x && typeof x.v === "string" ? x.v : undefined); }
@@ -6779,7 +7605,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 					var c = rq.result;
 					if (c) {
 						var v = dbVal(c.value), t = c.value && c.value.t ? c.value.t : 0;
-						if (typeof v === "string" && (since === undefined || t > since)) { o[c.key] = v; }
+						if (typeof v === "string" && !(c.value && c.value.h) && (since === undefined || t > since)) { o[c.key] = v; }  // наполовину — нет
 						c["continue"]();
 					} else { cb(o); }
 				};
@@ -6787,12 +7613,12 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 			} catch (e) { cb(null); }
 		});
 	}
-	function dbPut(lang, pairs) {
+	function dbPut(lang, pairs) {  // [фраза, перевод, наполовину?]
 		db(lang, function (d) {
 			if (!d || !pairs.length) { return; }
 			try {
 				var s = d.transaction("t", "readwrite").objectStore("t"), now = Date.now();
-				pairs.forEach(function (p) { s.put({ v: p[1], t: now }, p[0]); });
+				pairs.forEach(function (p) { s.put(p[2] ? { v: p[1], t: now, h: 1 } : { v: p[1], t: now }, p[0]); });
 			} catch (e) { /* без кэша */ }
 		});
 	}
@@ -6884,6 +7710,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		LANG = lang;
 		gen++;
 		store("rut-live-lang", lang);
+		if (lang !== "off") { store("rut-live-last", lang); }  // для «Показать перевод» / Alt+T
 		overlayDb(lang);
 		sendQ = [];
 		waiting = Object.create(null);
@@ -6924,7 +7751,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		if (!known(K)) { need(K, { rec: rec, k: K }); }
 		else if (K !== rec.key && !known(rec.key)) { need(rec.key, { rec: rec, k: rec.key }); }  // с числами не вышло
 	}
-	function redoPage() {  // «Перевести страницу заново»: всё переведённое на экране — ещё раз, по одной фразе
+	function redoPage() {  // «Перевести заново»: всё переведённое на экране — ещё раз, по одной фразе
 		if (LANG === "off") { note(U("orig_first")); return; }
 		var seen = Object.create(null), n = 0, blocks = [];
 		RECS.forEach(function (rec) {
@@ -6965,7 +7792,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		if (LANG === "off") { return; }
 		RECS.forEach(function (rec) { if (rec.lang !== LANG && recLive(rec)) { showRec(rec); } });
 	}
-	function refresh() {  // «Обновить перевод»: повторить то, что не пришло, прямо сейчас
+	function refresh() {  // «⟳ Обновить»: повторить то, что не пришло, прямо сейчас
 		var M = mem(), F = fails();
 		Object.keys(F).forEach(function (k) { delete F[k]; if (M[k] === null) { delete M[k]; } });
 		serverDownUntil = 0;
@@ -6978,7 +7805,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		var before = sendQ.length;
 		retryRecs();
 		allRoots();
-		if (sendQ.length === before && !Object.keys(waiting).length) { note(LANG === "off" ? U("orig_shown") : U("all_done")); force = false; }
+		if (sendQ.length === before && !Object.keys(waiting).length) { note(LANG === "off" ? U("toast_off") : U("all_done")); force = false; }
 		else { badge(); }
 	}
 	setInterval(function () {  // автоматически: раз в минуту пробуем то, что не перевелось
@@ -7131,7 +7958,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 			var k = r.node ? r.k.key : r.group ? r.group.key : keyInfo(r.st, lang).key;
 			if (k === e.key) { r.lang = null; showRec(r); }
 		});
-		note(U("fix_saved"));
+		note(U("edit_saved"));
 	}
 	function openEditor(rec) {
 		var e = editInfo(rec);
@@ -7146,11 +7973,11 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		win.setAttribute("style", "background:#1d2133;border:1px solid #4a5590;border-radius:8px;padding:12px;width:min(36em,94vw);" +
 			"box-sizing:border-box;max-height:90vh;overflow-y:auto;overflow-x:hidden;box-shadow:0 4px 24px rgba(0,0,0,.6)");
 		var h = function (txt, st) { var d = document.createElement("div"); d.textContent = txt; d.setAttribute("style", st || ""); win.appendChild(d); return d; };
-		h(U("fix_title"), "font-weight:bold;margin-bottom:6px");
-		h(U("orig_lbl"), "font-size:.85em;opacity:.7");
+		h(U("fix_one"), "font-weight:bold;margin-bottom:6px");
+		h(U("original_txt"), "font-size:.85em;opacity:.7");
 		h(e.src.replace(/\s+/g, " ").trim(), "white-space:pre-wrap;overflow-wrap:anywhere;background:#262b42;padding:5px 7px;" +
 			"border-radius:4px;margin-bottom:8px;user-select:text");
-		h(U("tr_lbl"), "font-size:.85em;opacity:.7");
+		h(U("translation_txt"), "font-size:.85em;opacity:.7");
 		var ta = document.createElement("textarea");
 		ta.value = e.cur;
 		ta.setAttribute("rows", String(Math.min(8, Math.max(2, Math.ceil(e.cur.length / 50)))));
@@ -7159,7 +7986,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 			"background:#f4f4f4;border-radius:4px;padding:5px;margin:0");
 		win.appendChild(ta);
 		if (/⟦/.test(e.src) || /⟦/.test(e.cur)) {
-			h(U("marks_hint"), "font-size:.78em;opacity:.75;margin-top:4px");
+			h(U("marks_hint_web"), "font-size:.78em;opacity:.75;margin-top:4px");
 		}
 		var pv = h("", "font-size:.85em;margin-top:6px;padding:5px 7px;border-left:3px solid #5a6aa0;white-space:pre-wrap");
 		var upd = function () {
@@ -7196,20 +8023,25 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		try { ta.focus(); } catch (err) { /* телефон */ }
 	}
 
-	/* --- панель в боковом меню: язык, «Обновить перевод», состояние; значок «Перевод…» --- */
+	/* --- панель (в боковом меню SugarCube или кнопкой в углу): язык, «⟳ Обновить», состояние --- */
 	var panel = null, sel = null, statEl = null, custBox = null, custIn = null, probKey = "", probVars = null, whyBox = null, whyEl = null;
-	function problem(k, vars) { probKey = k || ""; probVars = vars || null; showStatus(); }  // ключ подписи: язык панели может смениться
+	function problem(k, vars) {
+		if (k && k !== probKey) { logx("problem", U(k, vars)); }
+		probKey = k || "";
+		probVars = vars || null;
+		showStatus();
+	}  // ключ подписи: язык панели может смениться
 	function epsText() {  // [текст, всё ли хорошо]
 		if (serverMode()) {
-			var t = U("via_srv");
-			if (serverEps) { t += " \u00b7 " + U("eps", { a: serverEps[0], b: serverEps[1] }); }
+			var t = U("st_server");
+			if (serverEps) { t += " \u00b7 " + U("st_eps", [serverEps[0], serverEps[1]]); }
 			else if (serverEngine && serverEngine !== "free" && serverEngine !== "google") { t += " \u00b7 " + U("srv_eng", { e: serverEngine }); }
 			return [t, !serverEps || serverEps[0] > 0];
 		}
 		if (!probed) { return [U("not_probed"), true]; }
 		var now = Date.now(), ok = DEPS.filter(function (e) { return e.ok === true && e.until <= now; }).length;
-		if (probing && !ok) { return [U("probing"), true]; }
-		return [U("eps", { a: ok, b: DEPS.length }) + (probing ? "…" : ""), ok > 0 || probing];
+		if (probing && !ok) { return [U("st_probing"), true]; }
+		return [U("st_eps", [ok, DEPS.length]) + (probing ? "…" : ""), ok > 0 || probing];
 	}
 	function whyLines() {  // почему не отвечают: по причинам, с адресами
 		var groups = {}, order = [], now = Date.now(), lines = [];
@@ -7237,12 +8069,13 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		if (!statEl) { return; }
 		var wl = whyLines(), wt = wl.join("\n"), ee = epsText();
 		var probText = probKey ? U(probKey, probVars) : "";
-		pillBad = !ee[1] || !!probText;
+		pillBad = !ee[1] || !!probText;  // ошибки самой игры — только строкой в панели (кнопка ⟳ их не исправит)
 		pillSync();
 		if (whyBox && (whyEl.textContent !== wt || (whyBox.style.display === "none") !== !wt)) {
 			quiet(function () { whyEl.textContent = wt; whyBox.style.display = wt ? "" : "none"; });
 		}
-		var e = epsText(), t = e[0] + (probText ? "\n" + probText : ""), bad = !e[1] || !!probText;
+		var ne = ERRE ? ERRE.count() : 0;
+		var e = epsText(), t = e[0] + (probText ? "\n" + probText : "") + (ne ? "\n" + U("errs_n", { n: ne }) : ""), bad = !e[1] || !!probText || !!ne;
 		if (statEl.textContent !== t || statEl.getAttribute("data-ok") !== String(!bad)) {
 			quiet(function () {
 				statEl.textContent = t;
@@ -7288,7 +8121,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 				if (x[0] !== SRC) { opt(g2, x[0], langName(x[0]) + " (" + x[0] + ")"); }
 			});
 			sel.appendChild(g2);
-			opt(sel, "+", "\uFF0B " + U("own"));
+			opt(sel, "+", "\uFF0B " + U("own_code"));
 			sel.value = LANG;
 		});
 	}
@@ -7309,7 +8142,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		if (!code || code === SRC) {
 			custIn.style.outline = "2px solid #e0a040";
 			custIn.value = "";
-			custIn.placeholder = U("code_bad");
+			custIn.placeholder = U("bad_code");
 			return;
 		}
 		custIn.style.outline = "";
@@ -7319,7 +8152,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		fillSelect();
 	}
 	function exportAll() {  // «Сохранить переводы в файл»: всё, что этот браузер перевёл сам (для --import на ПК)
-		var prefix = "rut-live-" + SRC + "-", out = { format: "sugarcube_translate-live", version: 1, src: SRC, game: document.title, langs: {} };
+		var prefix = "rut-live-" + SRC + "-", out = { format: "RUT-live", version: 1, src: SRC, game: document.title, langs: {} };
 		var finish = function () {
 			var n = 0;
 			Object.keys(out.langs).forEach(function (l) { n += Object.keys(out.langs[l]).length; });
@@ -7366,6 +8199,131 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 			});
 		});
 	}
+	/* --- «Отчёт для автора скрипта»: ошибки игры, состояние перевода, что на экране осталось без перевода --- */
+	var LOGS = [], ERRE = window.__rutErr || null, errSent = 0;
+	function logx(kind, msg) { if (msg) { LOGS.push([Date.now(), kind, String(msg).slice(0, 400)]); if (LOGS.length > 150) { LOGS.shift(); } } }
+	if (ERRE) {
+		ERRE.build = liveReport;
+		ERRE.server = SERVER ? "/__rut/report" : "";
+		ERRE.hooks.push(function (it) {
+			showStatus();
+			if (SERVER && it.kind !== "load" && errSent < 30) {  // в окне скрипта на ПК — сразу видно
+				errSent++;
+				xhr("POST", "/__rut/err", JSON.stringify({ kind: it.kind, msg: it.msg, passage: it.passage }), { "Content-Type": "application/json" }, function () { /* неважно */ }, 10000);
+			}
+		});
+	}
+	var REASON = { wait: "ждёт ответа переводчика", fail: "переводчик не ответил (повтор через минуту или «⟳ Обновить»)",
+		same: "Google вернул без перевода", marks: "перевод есть, но не встал на место (метки ⟦n⟧ испорчены)",
+		notasked: "не отправлялось на перевод", half: "переведено наполовину" };
+	function reasonOf(K) {
+		var M = mem();
+		if (waiting[K]) { return "wait"; }
+		if (HAS.call(M, K)) { return M[K] === null ? "fail" : M[K].trim() === K.trim() ? "same" : "marks"; }
+		return "notasked";
+	}
+	function elPath(e) {  // «div#hud > span.money»
+		var parts = [];
+		for (var i = 0; e && e !== document.body && i < 4; i++, e = e.parentElement) {
+			var c = e.classList && e.classList.length ? "." + Array.prototype.slice.call(e.classList, 0, 2).join(".") : "";
+			parts.unshift(up(e).toLowerCase() + (e.id ? "#" + e.id : "") + c);
+			if (e.id) { break; }
+		}
+		return parts.join(" > ") || "body";
+	}
+	function screenScan() {  // [[причина, фраза, перевод]…] в зоне перевода; [[где, текст]…] — вне её
+		var inside = [], outside = [], seen = Object.create(null), M = mem();
+		if (LANG !== "off") {
+			Array.prototype.forEach.call(document.querySelectorAll(ROOT_SEL), function (root) {
+				var runs = [];
+				collect(root, runs);
+				runs.forEach(function (run) {
+					if (inside.length >= 60 || !runNew(run)) { return; }
+					var st;
+					try { st = serialize(run); } catch (e) { return; }
+					if (!WORD.test(st.core.replace(/⟦\d+⟧/g, ""))) { return; }
+					var K = keyInfo(st, LANG).key;
+					if (seen[K]) { return; }
+					seen[K] = 1;
+					inside.push([reasonOf(K), K]);
+				});
+			});
+			RECS.forEach(function (rec) {
+				if (inside.length >= 60 || rec.lang !== LANG || !recLive(rec)) { return; }
+				var K = rec.node ? rec.k.key : rec.group ? rec.group.key : (rec.kk || rec.key);
+				if (seen[K]) { return; }
+				var v = M[K];
+				if (HALF[LANG] && HALF[LANG][K]) { seen[K] = 1; inside.push(["half", K, v]); }
+				else if (typeof v === "string" && v.trim() === K.trim() && WORD.test(K.replace(/⟦\d+⟧/g, ""))) { seen[K] = 1; inside.push(["same", K]); }
+			});
+		}
+		var outSeen = Object.create(null);
+		try {
+			var tw = document.createTreeWalker(document.body, 4, null, false), n;  // 4 — текстовые узлы
+			while ((n = tw.nextNode()) && outside.length < 40) {
+				var p = n.parentElement;
+				if (!WORD.test(n.nodeValue) || DONE.has(n) || !p) { continue; }
+				if (p.closest("script, style, noscript, template, textarea, .rut-panel, .rut-badge, .rut-float, .rut-report, .rut-edit") || p.closest(ROOT_SEL)) { continue; }
+				if (!p.getClientRects().length) { continue; }  // не видно на экране
+				var where = elPath(p), txt = n.nodeValue.replace(/\s+/g, " ").trim().slice(0, 120);
+				if (outSeen[where + "\u0001" + txt]) { continue; }
+				outSeen[where + "\u0001" + txt] = 1;
+				outside.push([where, txt]);
+			}
+		} catch (e) { /* старый браузер */ }
+		return [inside, outside];
+	}
+	function liveReport() {
+		var L = [], now = Date.now(), M = mem(), lang = LANG, cut = function (t, n) { t = String(t); return t.length > n ? t.slice(0, n) + "…" : t; };
+		L.push("RUT REPORT — отчёт переводчика (игра на HTML, перевод на лету)");
+		L.push("Скрипт: " + (C.prog || "RUT") + " · " + ERRE.date(now) + " · игра открыта " + Math.round((now - ERRE.t0) / 60000) + " мин назад");
+		L = L.concat(ERRE.env());
+		L.push("Как подключён перевод: " + (ENGINE === "web" ? "другая игра на HTML, зона перевода: " + ROOT_SEL : "SugarCube") +
+			(C.built ? " · файл собран " + ERRE.date(C.built) : ""));
+		var how = SERVER ? (serverMode() ? "окно скрипта на ПК" + (serverEngine ? " (" + serverEngine + ")" : "") : "окно скрипта не отвечает — Google напрямую из браузера")
+			: "Google напрямую из браузера";
+		L.push("Язык: " + SRC + " → " + (lang === "off" ? "оригинал (перевод выключен)" : lang) + " · переводчик: " + how);
+		L.push(epsText()[0] + (probKey ? " · " + U(probKey, probVars) : ""));
+		if (!serverMode()) {  // отвечающие — по видам адресов, остальные — каждый с причиной
+			var okk = {}, okn = [];
+			DEPS.forEach(function (e) {
+				if (e.ok === true) { if (!okk[e.k]) { okk[e.k] = 0; okn.push(e.k); } okk[e.k]++; return; }
+				L.push("  " + e.k + " " + e.host + " — " + (e.ok === null ? "не проверен" : "не отвечает: " + whyText(whyKey(e.err)) +
+					(e.until > now ? ", отдыхает ещё " + Math.ceil((e.until - now) / 1000) + " с" : "")));
+			});
+			if (okn.length) { L.push("  отвечают: " + okn.map(function (k) { return k + (okk[k] > 1 ? " \u00D7" + okk[k] : ""); }).join(", ")); }
+		}
+		var nOk = 0, nNull = 0;
+		Object.keys(M).forEach(function (k) { if (M[k] === null) { nNull++; } else { nOk++; } });
+		L.push("Переводов в памяти (" + lang + "): " + nOk + (EMBED[lang] ? " (встроено в файл: " + EMBED[lang] + ")" : "") +
+			" · без ответа: " + nNull + " · ждут ответа: " + Object.keys(waiting).length + " (запросов в пути: " + inflight + ")");
+		var hl = HALF[lang] ? Object.keys(HALF[lang]) : [];
+		L.push("Перевод наполовину: сейчас " + hl.length + " · переспрошено " + HST.tried + ", исправлено " + HST.fixed +
+			(SERVER ? " (через окно скрипта это проверяет скрипт на ПК)" : ""));
+		if (NAMES) { L.push("Имена из глоссария внутри фраз (" + NAMES.lang + "): " + NAMES.t.length + " · фраз переведено заново с именем: " + HST.names); }
+		L.push("Исправлено вручную (" + lang + "): " + Object.keys(manualMap(lang)).length);
+		L.push("");
+		L.push(ERRE.text());
+		var sc = screenScan(), pass = ERRE.passage();
+		L.push("");
+		L.push("НЕ ПЕРЕВЕДЕНО НА ЭКРАНЕ" + (pass ? " (пассаж «" + pass + "»)" : "") + ": " + (lang === "off" ? "показан оригинал" : sc[0].length || "нет"));
+		sc[0].forEach(function (x) {
+			L.push("  [" + x[0] + "] " + REASON[x[0]] + ": " + cut(x[1], 300));
+			if (x[2]) { L.push("      перевод: " + cut(x[2], 300)); }
+		});
+		L.push("");
+		L.push("ТЕКСТ ВНЕ ЗОНЫ ПЕРЕВОДА (скрипт его не трогает): " + (sc[1].length || "нет"));
+		sc[1].forEach(function (x) { L.push("  " + x[0] + ": " + x[1]); });
+		if (hl.length) {
+			L.push("");
+			L.push("ПЕРЕВЕДЕНО НАПОЛОВИНУ (" + hl.length + "):");
+			hl.slice(0, 30).forEach(function (k) { L.push("  " + cut(k, 300)); L.push("      → " + cut(M[k], 300)); });
+		}
+		L.push("");
+		L.push("ПОСЛЕДНИЕ СООБЩЕНИЯ ПАНЕЛИ:" + (LOGS.length ? "" : " нет"));
+		LOGS.slice(-40).forEach(function (x) { L.push("  " + ERRE.time(x[0]) + " " + x[1] + ": " + x[2]); });
+		return L.join("\n") + "\n";
+	}
 	function barHost() {  // стандартная боковая панель SugarCube, если она есть и видна
 		var host = document.getElementById("ui-bar-body");
 		return host && host.getClientRects().length ? host : null;
@@ -7373,48 +8331,60 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 	function mkButton(icon, k, tk, fn) {  // подпись и подсказка — ключи UIS (меняются вместе с языком)
 		var btn = document.createElement("button");
 		btn.type = "button";
-		lab(btn, k, "textContent", icon);
-		lab(btn, tk, "title");
+		if (k) { lab(btn, k, "textContent", icon); }
+		if (tk) { lab(btn, tk, "title"); }
 		btn.setAttribute("style", "width:100%;font-size:.9em;margin-top:.25em");
-		btn.addEventListener("click", fn);
+		btn.addEventListener("click", function (ev) { ev.stopPropagation(); fn(ev); });
 		return btn;
 	}
-	/* значок «🌐 RU» в правом верхнем углу; по нажатию раскрывается та же панель */
-	var wrap = null, pill = null, pillTxt = null, pillDot = null, pillBad = false, pillRe = null;
+	/* Кнопка в углу и панель — как в Ren'Py: «🌐 RU» (с «…», пока перевод текста на экране не пришёл) и рядом «⟳»
+	   (оранжевая, если были сбои). Панель: язык, «⟳ Обновить», «Показать оригинал» (Alt+T), «↻ Перевести заново»,
+	   «✎ Исправить фразу», состояние; «Ещё…» — сохранить переводы, угол кнопки, отчёт, почему не отвечают.
+	   Alt+L — панель. В SugarCube с боковой панелью — блок там же, без кнопки в углу. */
+	var wrap = null, head = null, pill = null, pillTxt = null, pillBad = false, pillRe = null, togBtn = null, moreBox = null,
+		moreBtn = null, cornerBtn = null;
+	var TOUCH = ("ontouchstart" in window) || (navigator.maxTouchPoints || 0) > 0;
+	var CORNERS = [["top", "right"], ["top", "left"], ["bottom", "left"], ["bottom", "right"]];  // как в Ren'Py
+	var CORNER_KEYS = ["c_tr", "c_tl", "c_bl", "c_br"];
+	function cornerIdx() { var c = parseInt(store("rut-live-corner") || "0", 10); return c >= 0 && c < 4 ? c : 0; }
 	function stopKeys(ev) { ev.stopPropagation(); }  // клавиши в панели не должны уходить в игру (горячие клавиши)
+	function placeWrap() {
+		if (!wrap) { return; }
+		var c = CORNERS[cornerIdx()], top = c[0] === "top", right = c[1] === "right";
+		quiet(function () {
+			wrap.setAttribute("style", "position:fixed;" + c[0] + ":6px;" + c[1] + ":6px;z-index:2147483000;display:flex;" +
+				"flex-direction:" + (top ? "column" : "column-reverse") + ";align-items:" + (right ? "flex-end" : "flex-start") +
+				";font:12px/1.35 sans-serif;color:#eee");
+			if (head) { head.style.flexDirection = right ? "row" : "row-reverse"; }  // язык — в самом углу
+			if (panel && !barHost()) { panel.style.marginTop = top ? "4px" : "0"; panel.style.marginBottom = top ? "0" : "4px"; }
+		});
+		if (cornerBtn) { quiet(function () { cornerBtn.textContent = U("corner") + " " + U(CORNER_KEYS[cornerIdx()]); }); }
+	}
+	function nextCorner() { store("rut-live-corner", String((cornerIdx() + 1) % 4)); placeWrap(); }
 	function makeFloat() {
 		wrap = document.createElement("div");
 		wrap.className = "rut-panel rut-float notranslate";
 		wrap.setAttribute("translate", "no");
-		wrap.setAttribute("style", "position:fixed;top:6px;right:6px;z-index:2147483000;display:flex;flex-direction:column;" +
-			"align-items:flex-end;font:12px/1.35 sans-serif;color:#eee");
+		var btnCss = "cursor:pointer;user-select:none;background:rgba(18,18,24,.88);border:1px solid rgba(255,255,255,.28);" +
+			"border-radius:12px;padding:2px 9px;line-height:1.35";
 		pill = document.createElement("div");
 		pill.setAttribute("role", "button");
 		pill.setAttribute("tabindex", "0");
 		lab(pill, "pill_t", "title");
-		pill.setAttribute("style", "cursor:pointer;user-select:none;background:rgba(18,18,24,.88);border:1px solid rgba(255,255,255,.28);" +
-			"border-radius:12px;padding:2px 9px;display:flex;align-items:center;gap:6px");
-		pillDot = document.createElement("span");
-		pillDot.setAttribute("style", "width:8px;height:8px;border-radius:50%;background:#888;display:inline-block");
+		pill.setAttribute("style", btnCss);
 		pillTxt = document.createElement("span");
-		pill.appendChild(pillDot);
 		pill.appendChild(pillTxt);
-		var toggle = function (ev) {
-			ev.preventDefault();
-			ev.stopPropagation();
-			floatOpen(panel.style.display === "none");
-		};
+		var toggle = function (ev) { ev.preventDefault(); ev.stopPropagation(); floatOpen(panel.style.display === "none"); };
 		pill.addEventListener("click", toggle);
 		pill.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { toggle(ev); } });
-		var head = document.createElement("div");  // «⟳ Обновить» — прямо рядом со значком, без раскрытия панели
+		head = document.createElement("div");  // «⟳ Обновить» — прямо рядом со значком, без раскрытия панели
 		head.setAttribute("style", "display:flex;align-items:center;gap:4px");
 		pillRe = document.createElement("div");
 		pillRe.setAttribute("role", "button");
 		pillRe.setAttribute("tabindex", "0");
-		pillRe.textContent = "\u27F3";
-		lab(pillRe, "refresh_t", "title");
-		pillRe.setAttribute("style", "cursor:pointer;user-select:none;background:rgba(18,18,24,.88);border:1px solid rgba(255,255,255,.28);" +
-			"border-radius:12px;padding:2px 8px;font-size:13px;line-height:1.35");
+		pillRe.textContent = "⟳";
+		lab(pillRe, "retry_hint", "title");
+		pillRe.setAttribute("style", btnCss.replace("padding:2px 9px", "padding:2px 8px") + ";font-size:13px");
 		var re = function (ev) { ev.preventDefault(); ev.stopPropagation(); refresh(); };
 		pillRe.addEventListener("click", re);
 		pillRe.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { re(ev); } });
@@ -7423,6 +8393,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		wrap.appendChild(head);
 		wrap.addEventListener("keydown", stopKeys);
 		wrap.addEventListener("keyup", stopKeys);
+		placeWrap();
 	}
 	function floatOpen(open) {
 		if (!panel || !wrap) { return; }
@@ -7430,25 +8401,47 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 		store("rut-live-open", open ? "1" : "0");
 		pillSync();
 	}
+	function lastLang() {
+		var l = store("rut-live-last") || (C.lang && C.lang !== "auto" && C.lang !== "off" ? C.lang : "");
+		return l && LANG_RE.test(l) && l !== SRC ? l : "";
+	}
+	function toggleOrig() {  // Alt+T / «Показать оригинал»: оригинал — то же, что выбрать в списке язык игры
+		if (LANG !== "off") { setLang("off"); note(U("toast_off")); return; }
+		var l = lastLang();
+		if (l) { setLang(l); note(U("toast_on")); return; }
+		if (wrap) { floatOpen(true); }  // язык ещё не выбирали — список языков
+		if (sel) { try { sel.focus(); } catch (e) { /* нет фокуса */ } }
+	}
+	function togSync() {
+		if (!togBtn) { return; }
+		var l = lastLang(), t = LANG !== "off" ? U("show_orig") : l ? U("show_tr") + ": " + langName(l) : U("choose_lang_btn");
+		if (!TOUCH) { t += "  (Alt+T)"; }
+		if (togBtn.textContent !== t) { quiet(function () { togBtn.textContent = t; }); }
+	}
 	function pillSync() {
+		togSync();
 		if (!pillTxt) { return; }
-		var t = "\uD83C\uDF10 " + (LANG === "off" ? SRC.toUpperCase() + " (" + U("orig_short") + ")" : LANG) +
-			(panel && panel.style.display !== "none" ? " \u25B4" : " \u25BE");
-		var c = pillBad ? "#e0a040" : (LANG === "off" ? "#888" : "#5c5");
-		if (pillTxt.textContent !== t || pillDot.style.background !== c) {
-			quiet(function () { pillTxt.textContent = t; pillDot.style.background = c; });
-		}
-		if (pillRe) {
-			var d = LANG === "off" ? "none" : "", st = d + (pillBad ? "1" : "0");
-			if (pillRe.getAttribute("data-st") !== st) {
-				quiet(function () {
-					pillRe.setAttribute("data-st", st);
-					pillRe.style.display = d;
-					pillRe.style.background = pillBad ? "rgba(184,101,12,.9)" : "rgba(18,18,24,.88)";
-				});
-			}
+		var t = "🌐 " + (LANG === "off" ? SRC : LANG).toUpperCase() + (Object.keys(waiting).length ? " …" : "");
+		if (pillTxt.textContent !== t) { quiet(function () { pillTxt.textContent = t; }); }
+		var st = (LANG === "off" ? "o" : "t") + (pillBad ? "1" : "0");
+		if (pillRe && pillRe.getAttribute("data-st") !== st) {
+			quiet(function () {
+				pillRe.setAttribute("data-st", st);
+				pillRe.style.display = LANG === "off" ? "none" : "";
+				pillRe.style.background = pillBad ? "rgba(184,101,12,.9)" : "rgba(18,18,24,.88)";
+			});
 		}
 	}
+	document.addEventListener("keydown", function (ev) {  // Alt+T — оригинал/перевод, Alt+L — панель (как в Ren'Py)
+		if (!ev.altKey || ev.ctrlKey || ev.metaKey) { return; }
+		var k = ev.code === "KeyT" || /^[tе]$/i.test(ev.key || "") ? "t" : ev.code === "KeyL" || /^[lд]$/i.test(ev.key || "") ? "l" : "";
+		if (!k) { return; }
+		ev.preventDefault();
+		ev.stopPropagation();
+		if (k === "t") { toggleOrig(); return; }
+		if (wrap && wrap.parentNode) { floatOpen(panel.style.display === "none"); }
+		else if (sel) { try { sel.focus(); } catch (e) { /* нет фокуса */ } }
+	}, true);
 	function makePanel() {
 		if (!document.body) { return; }
 		showStatus();
@@ -7462,7 +8455,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 			panel.className = "rut-panel notranslate";
 			panel.setAttribute("translate", "no");
 			var label = document.createElement("div");
-			lab(label, "label");
+			lab(label, "title");
 			label.setAttribute("style", "font-size:.8em;opacity:.7;margin-bottom:.2em");
 			sel = document.createElement("select");
 			sel.setAttribute("style", "width:100%;font-size:.9em");
@@ -7482,7 +8475,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 			custBox.setAttribute("style", "display:none;gap:.25em;margin-top:.25em");
 			custIn = document.createElement("input");
 			custIn.type = "text";
-			lab(custIn, "code_ph", "placeholder");
+			lab(custIn, "code_hint", "placeholder");
 			custIn.setAttribute("style", "flex:1;min-width:0;font-size:.9em");
 			custIn.addEventListener("keydown", function (ev) {
 				if (ev.key === "Enter") { ev.preventDefault(); customOk(); }
@@ -7500,18 +8493,29 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 			panel.appendChild(label);
 			panel.appendChild(sel);
 			panel.appendChild(custBox);
-			panel.appendChild(mkButton("\u27F3 ", "refresh", "refresh_t", refresh));
-			panel.appendChild(mkButton("\u270E ", "redo", "redo_t", redoPage));
-			panel.appendChild(mkButton("\u270D ", "fix", "fix_t", editStart));
-			if (!SERVER) {
-				panel.appendChild(mkButton("\u2B07 ", "export", "export_t", exportAll));
-			}
+			panel.appendChild(mkButton("⟳ ", "retry_short", "retry_hint", refresh));
+			togBtn = mkButton("", "", "", toggleOrig);
+			panel.appendChild(togBtn);
+			panel.appendChild(mkButton("↻ ", "redo_short", "redo_hint", redoPage));
+			panel.appendChild(mkButton("✎ ", "fix_short", "fix_hint", editStart));
 			panel.appendChild(statEl);
+			moreBtn = mkButton("", "", "", function () {
+				var open = moreBox.style.display === "none";
+				quiet(function () { moreBox.style.display = open ? "" : "none"; });
+				moreSync();
+			});
+			panel.appendChild(moreBtn);
+			moreBox = document.createElement("div");
+			moreBox.setAttribute("style", "display:none");
+			if (!SERVER) { moreBox.appendChild(mkButton("", "export", "export_hint", exportAll)); }
+			cornerBtn = mkButton("", "", "", nextCorner);  // только для кнопки в углу (не в боковой панели SugarCube)
+			moreBox.appendChild(cornerBtn);
+			if (ERRE) { moreBox.appendChild(mkButton("", "report_open", "report_open_hint", function () { ERRE.open(); })); }
 			whyBox = document.createElement("div");  // «Почему не отвечают» — раскрывается по нажатию
-			whyBox.setAttribute("style", "font-size:.72em;opacity:.85;margin-top:.2em;display:none");
+			whyBox.setAttribute("style", "font-size:.72em;opacity:.85;margin-top:.3em;display:none");
 			var sum = document.createElement("span");
 			sum.className = "rut-why-toggle";
-			sum.textContent = "\u25B8 " + U("why");
+			sum.textContent = "▸ " + U("why");
 			sum.setAttribute("role", "button");
 			sum.setAttribute("tabindex", "0");
 			sum.setAttribute("style", "cursor:pointer;text-decoration:underline dotted");
@@ -7522,17 +8526,26 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 				var open = whyEl.style.display === "none";
 				quiet(function () {
 					whyEl.style.display = open ? "" : "none";
-					sum.textContent = (open ? "\u25BE" : "\u25B8") + " " + U("why");
+					sum.textContent = (open ? "▾" : "▸") + " " + U("why");
 				});
 			};
 			sum.addEventListener("click", toggle);
 			sum.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { toggle(ev); } });
 			whyBox.appendChild(sum);
 			whyBox.appendChild(whyEl);
-			panel.appendChild(whyBox);
+			moreBox.appendChild(whyBox);
+			if (!TOUCH) {
+				var keys = document.createElement("div");
+				lab(keys, "keys_web");
+				keys.setAttribute("style", "font-size:.7em;opacity:.6;margin-top:.35em");
+				moreBox.appendChild(keys);
+			}
+			panel.appendChild(moreBox);
 			fillSelect();
+			moreSync();
 			showStatus();
 		}
+		if (cornerBtn) { quiet(function () { cornerBtn.style.display = host ? "none" : ""; }); }
 		if (host) {
 			panel.setAttribute("style", "margin-top:1.5em;padding-top:.6em;border-top:1px solid rgba(128,128,128,.35)");
 			quiet(function () {
@@ -7540,16 +8553,23 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 				host.appendChild(panel);
 			});
 		} else {  // нет видимой боковой панели SugarCube (или это другая игра) — значок в углу
-			panel.setAttribute("style", "margin-top:4px;width:15.5em;background:rgba(18,18,24,.96);padding:8px 9px;border-radius:6px;" +
+			panel.setAttribute("style", "width:15.5em;background:rgba(18,18,24,.96);padding:8px 9px;border-radius:6px;" +
 				"box-shadow:0 2px 12px rgba(0,0,0,.55);border:1px solid rgba(255,255,255,.15);text-align:left");
 			quiet(function () {
 				wrap.appendChild(panel);
 				if (wrap.parentNode !== document.body) { document.body.appendChild(wrap); }
 			});
+			placeWrap();
 			floatOpen(store("rut-live-open") === "1");
 		}
 		placeBadge();
 		panelSync();
+	}
+	function moreSync() {
+		if (!moreBtn) { return; }
+		var t = U("more") + (moreBox.style.display === "none" ? " ▸" : " ▾");
+		if (moreBtn.textContent !== t) { quiet(function () { moreBtn.textContent = t; }); }
+		placeWrap();
 	}
 	var BADGE_FIXED = "position:fixed;right:8px;bottom:8px;z-index:100000;font:12px/1.4 sans-serif;max-width:24em;" +
 		"background:rgba(0,0,0,.72);color:#fff;padding:3px 9px;border-radius:4px;pointer-events:none;display:";
@@ -7579,8 +8599,9 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 			quiet(function () { document.body.appendChild(badgeEl); });
 			placeBadge();
 		}
-		var n = Object.keys(waiting).length;
-		var txt = n ? U("busy", { n: n }) : noteText;
+		var n = Object.keys(waiting).length, inWrap = !!(wrap && wrap.parentNode === document.body);
+		var txt = noteText || (n && !inWrap ? U("busy", { n: n }) : "");
+		pillSync();
 		if (badgeEl.textContent !== txt || badgeEl.style.display !== (txt ? "block" : "none")) {
 			quiet(function () { badgeEl.textContent = txt; badgeEl.style.display = txt ? "block" : "none"; });
 		}
@@ -7590,6 +8611,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 			"padding:3px 9px;border-radius:4px;pointer-events:none;display:" + (badgeEl.style.display || "none"));
 	}
 	function note(t) {
+		logx("note", t);
 		noteText = t;
 		badge();
 		clearTimeout(noteT);
@@ -7721,7 +8743,7 @@ LIVE_JS = r'''/* === sugarcube_translate: перевод на лету (-l / --l
 	}
 	if (ENGINE === "web") { boot(); }  // другая игра на HTML: всё через наблюдение за страницей
 	else { (function wait() { if (window.jQuery) { start(window.jQuery); } else { setTimeout(wait, 30); } })(); }
-	window.RUT = { mems: MEMS, setLang: setLang, refresh: refresh, lang: function () { return LANG; }, eps: function () { return DEPS; }, debug: { collect: collect, serialize: serialize, shortItem: shortItem, keyInfo: keyInfo, fromStand: fromStand, plural: plural, toHtml: toHtml, fromHtml: fromHtml, hinfo: HINFO } };
+	window.RUT = { mems: MEMS, setLang: setLang, refresh: refresh, lang: function () { return LANG; }, eps: function () { return DEPS; }, debug: { collect: collect, serialize: serialize, shortItem: shortItem, keyInfo: keyInfo, fromStand: fromStand, plural: plural, toHtml: toHtml, fromHtml: fromHtml, hinfo: HINFO, leftover: leftover, partLeft: partLeft, halfBad: halfBad, splitSent: splitSent, worse: worse } };
 })();
 '''
 
@@ -7826,14 +8848,14 @@ class LivePool:
     def state(self, lang):
         return self.st.setdefault(lang.lower(), {"blocked_until": 0.0, "count": 0, "chars": 0, "err": ""})
 
-    def translate(self, texts, lang, force, redo=False, hinfo=None):
+    def translate(self, texts, lang, force, redo=False, hinfo=None, aux=False):
         with self.lock:
             tr, st = self.get(lang), self.state(lang)
             if force or redo:
                 st["blocked_until"] = 0.0
             if redo:
                 live_redo(tr, texts, hinfo)
-            return live_translate(tr, texts, st, force, hinfo), st["err"]
+            return live_translate(tr, texts, st, force, hinfo, aux), st["err"]
 
     def manual(self, lang, key, value, remove=False):
         """«✎ Исправить фразу» в игре: свой перевод фразы (или «Вернуть перевод Google»)."""
@@ -8036,7 +9058,7 @@ def live_pa_html(tr, items, sep=", "):
 
 
 def live_redo(tr, texts, hinfo=None):
-    """«Перевести страницу заново»: каждая фраза ещё раз, отдельно; новый перевод заменяет старый.
+    """«Перевести заново»: каждая фраза ещё раз, отдельно; новый перевод заменяет старый.
     Не вышло — остаётся прежний."""
     man = live_manual(tr)
     todo = [t for t in dict.fromkeys(texts) if t and t.strip() and isinstance(tr.peek(t), str) and t not in man][:150]
@@ -8066,19 +9088,20 @@ def live_redo(tr, texts, hinfo=None):
           file=sys.stderr)
 
 
-def live_translate(tr, texts, st, force=False, hinfo=None):
-    """Запрос из игры: переводы для строк (None — пока недоступно). Новое переводим через общий пул."""
+def live_translate(tr, texts, st, force=False, hinfo=None, aux=False):
+    """Запрос из игры: переводы для строк (None — пока недоступно). Новое переводим через общий пул.
+    aux — служебные строки (Ren'Py, род в репликах: She said to him: "…"): в игру их не встраиваем."""
     seen = tr.cache.setdefault(LIVE_KEY, {})
     if not isinstance(seen, dict):
         seen = tr.cache[LIVE_KEY] = {}
     for t in texts:
-        if t:
+        if t and not aux:
             seen[live_hash(t)] = 1
     missing = [t for t in dict.fromkeys(texts) if t.strip() and not tr.has(t)]
     if missing and time.time() >= st["blocked_until"]:
         tr.offline, tr.stop_reason = False, ""
         tr.halt.clear()
-        if force and hasattr(tr, "eps"):  # «Обновить перевод» в игре: дать адресам Google ещё шанс
+        if force and hasattr(tr, "eps"):  # «⟳ Обновить» в игре: дать адресам Google ещё шанс
             now = time.time()
             for ep in tr.eps:
                 if ep["until"] > now:
@@ -8121,7 +9144,7 @@ def live_translate(tr, texts, st, force=False, hinfo=None):
             st["blocked_until"] = time.time() + 60
             why = (tr.stop_reason or "не отвечает").replace("дольше 0 мин ", "")
             print(f"  переводчик сейчас недоступен ({why}): новый текст пока остаётся английским; "
-                  f"попробую снова через минуту или по кнопке «Обновить перевод» в игре", file=sys.stderr)
+                  f"попробую снова через минуту или по кнопке «⟳ Обновить» в игре", file=sys.stderr)
         tr.save()
     out = []
     for t in texts:
@@ -8158,9 +9181,11 @@ def live_page(game, cfg, embed=None, web=False, manual=None):
     """HTML игры со встроенным переводом на лету (сама игра не меняется — только добавлен скрипт).
     embed — {язык: {фраза: перевод}}: готовые переводы прямо в файле (для запуска без окна скрипта).
     web — не SugarCube: скрипт перевода — отдельным <script> в конце страницы."""
-    js = ("/* === Добавлено sugarcube_translate: перевод на лету === */\nwindow.RUT_CFG = "
-          + json.dumps(cfg, ensure_ascii=False) + ";\n"
-          + LIVE_JS.replace("python sugarcube_translate.py", "python " + json.dumps(PROG_CMD)[1:-1])
+    ru, en = ui_words(0), ui_words(1)
+    cfg = dict(cfg, uis={k: [ru[k], en[k]] for k in ru}, **live_shared())  # подписи, адреса Google — общие с Ren'Py
+    js = ("/* === Добавлено RUT: перевод на лету === */\nwindow.RUT_CFG = "
+          + json.dumps(cfg, ensure_ascii=False) + ";\n" + ERR_JS
+          + LIVE_JS.replace("python RUT.py", "python " + json.dumps(PROG_CMD)[1:-1])
           + "/* === конец добавленного === */\n")
     game.reset()
     injected = (not web) and game.inject(js)
@@ -8197,7 +9222,7 @@ def live_server(pool, html, root, page_name, port):
     root = os.path.realpath(root) if root else None
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        server_version = "sugarcube-translate"
+        server_version = "RUT"
 
         def log_message(self, *a):  # без лишнего шума в окне
             pass
@@ -8221,7 +9246,7 @@ def live_server(pool, html, root, page_name, port):
             parts = urllib.parse.urlsplit(self.path)
             path = urllib.parse.unquote(parts.path)
             if page is None and path == "/":
-                return self._send(200, "sugarcube_translate: перевод на лету работает".encode("utf-8"),
+                return self._send(200, "RUT: перевод на лету работает".encode("utf-8"),
                                   "text/plain; charset=utf-8")
             if page is not None and path in ("/", "/" + page_name):
                 return self._send(200, page, "text/html; charset=utf-8")
@@ -8261,6 +9286,30 @@ def live_server(pool, html, root, page_name, port):
                     return self._send(400, b"bad request", "text/plain")
                 pool.manual(lang, key, value, remove)
                 return self._json({"ok": True})
+            if route in ("/__rut/report", "/__rut/err"):  # «Отчёт для автора скрипта» и ошибки игры (HTML)
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    data = json.loads(self.rfile.read(min(n, 8_000_000)).decode("utf-8"))
+                except (ValueError, AttributeError):
+                    return self._send(400, b"bad request", "text/plain")
+                if not isinstance(data, dict):
+                    return self._send(400, b"bad request", "text/plain")
+                if route == "/__rut/err":
+                    msg, where = str(data.get("msg") or "")[:300], str(data.get("passage") or "")[:100]
+                    print(f"Ошибка в игре{' (пассаж «' + where + '»)' if where else ''}: {msg}\n"
+                          "  подробности — в игре: «Ещё…» → «Отчёт для автора скрипта» (или Alt+R)", file=sys.stderr)
+                    return self._json({"ok": True})
+                text = data.get("text")
+                if not isinstance(text, str) or not text.startswith("RUT REPORT"):
+                    return self._send(400, b"bad request", "text/plain")
+                path = os.path.join(root or os.getcwd(), "rut_report.txt")
+                try:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(text)
+                except OSError:
+                    return self._send(500, b"write failed", "text/plain")
+                print(f"Отчёт сохранён: {path}", file=sys.stderr)
+                return self._json({"ok": True, "path": path})
             if route != "/__rut/translate":
                 return self._send(404, b"not found", "text/plain")
             try:
@@ -8270,13 +9319,14 @@ def live_server(pool, html, root, page_name, port):
                 lang = data.get("lang") or ""
                 force = bool(data.get("force"))
                 redo = bool(data.get("redo"))
+                aux = bool(data.get("aux"))
                 hraw = data.get("h") if isinstance(data.get("h"), list) else []
                 hinfo = {t: html_info(h) for t, h in zip(texts, hraw) if t and html_info(h)}
             except (ValueError, AttributeError):
                 return self._send(400, b"bad request", "text/plain")
             if not isinstance(lang, str) or not LANG_RE.match(lang):
                 return self._send(400, b"bad lang", "text/plain")
-            res, err = pool.translate(texts, lang, force, redo, hinfo)
+            res, err = pool.translate(texts, lang, force, redo, hinfo, aux)
             self._json({"t": res, "eps": pool.eps(), "why": pool.why(), "err": err})
 
     srv = None
@@ -8307,7 +9357,7 @@ def live_loop(srv, pool, on_exit=None):
             on_exit()
 
 
-def serve_live(pool, html, root, page_name, port, open_browser, on_exit=None, where="боковая панель → «Перевод»"):
+def serve_live(pool, html, root, page_name, port, open_browser, on_exit=None, where="кнопка «\U0001F310» в углу"):
     import webbrowser
     srv = live_server(pool, html, root, page_name, port)
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
@@ -8315,9 +9365,10 @@ def serve_live(pool, html, root, page_name, port, open_browser, on_exit=None, wh
     if srv.server_address[1] != port:
         print(f"  (порт {port} занят, взял {srv.server_address[1]}: сохранения в браузере у этого адреса свои)",
               file=sys.stderr)
-    print(f"Язык можно сменить в игре: {where}. Там же кнопки «Обновить перевод», «Перевести страницу заново»\n"
-          "и «Исправить фразу» (свой вариант перевода — запоминается).\n"
-          "Не закрывайте это окно, пока играете. Выход — введите exit и нажмите Enter (или Ctrl+C).", file=sys.stderr)
+    print("  Перевод идёт через это окно: быстрее, всё копится в кэше на диске.\n"
+          + live_howto(where, "", console=True) + "\n"
+          "  Не закрывайте это окно, пока играете. Выход — введите exit и нажмите Enter (или Ctrl+C): всё\n"
+          "  переведённое встроится в файл игры _live.", file=sys.stderr)
     if open_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     live_loop(srv, pool, on_exit)
@@ -8359,7 +9410,7 @@ def live_import(pool, paths):
                 if old == v:
                     continue
                 if isinstance(old, str):
-                    upd += 1  # переведено в игре заново («Перевести страницу заново») — новый вариант главнее
+                    upd += 1  # переведено в игре заново («Перевести заново») — новый вариант главнее
                 else:
                     new += 1
                 tr.cache[k] = v
@@ -8369,12 +9420,33 @@ def live_import(pool, paths):
                   file=sys.stderr)
 
 
+def live_howto(where, game_arg, extra="", console=False):
+    """Что есть в игре при переводе на лету — одни и те же слова для браузера (HTML) и Ren'Py."""
+    lines = [
+        "Язык игра берёт сама — как у телефона / компьютера (если это не язык оригинала); выбранный в игре",
+        "запоминается.",
+        f"В игре: {where} — язык,",
+        "«⟳ Обновить», «Показать оригинал» (Alt+T), «Перевести заново», «Исправить фразу»;",
+        "в «Ещё…» — сохранить переводы в файл, угол кнопки, отчёт для автора скрипта" + extra + ".",
+    ]
+    if not console:
+        lines += [
+            "Новый текст игра переводит через Google сама (нужен интернет) и запоминает. Переведённое",
+            "в игре (например, на телефоне): «Ещё…» → «Сохранить переводы в файл», затем на ПК:",
+            f"    python {PROG_CMD} \"{game_arg}\" -i <этот файл>",
+        ]
+    lines += ["Что-то не переводится или сломалось: «Ещё…» → «Отчёт для автора скрипта» прямо на том экране;",
+              "файл rut_report.txt пришлите вместо папки с игрой."]
+    return "\n".join("  " + x for x in lines)
+
+
 def run_live(args, game, game_path, engine, key, glossary):
     if not isinstance(game, (HtmlFile, WebApp)):
         raise SystemExit("Для -l (--live) и -c (--console-live) нужна собранная игра .html (тот файл, что открывается в браузере) "
                          "или папка с ней.")
     web = isinstance(game, WebApp) or "sugarcube" not in (game.format() or "").lower()
-    where = "значок \U0001F310 в правом верхнем углу игры" if web else "боковая панель → «Перевод»"
+    where = ("кнопка «\U0001F310» в правом верхнем углу (на ПК ещё Alt+L)" if web
+             else "боковая панель SugarCube, блок «Перевод на лету» (без неё — кнопка «\U0001F310» в углу)")
     widgets, pairs = LISP_SCAN["widgets"], LISP_SCAN["pairs"]
     pool = LivePool(args, engine, key, glossary, game_path)
     if args.import_files:
@@ -8382,7 +9454,9 @@ def run_live(args, game, game_path, engine, key, glossary):
     default = args.dst or "auto"  # без флага — язык браузера (если это не язык оригинала), дальше — выбор игрока
     cfg = {"lang": default, "src": args.src, "server": "/__rut/translate", "wait": int(args.live_wait * 1000),
            "lispWidgets": [] if args.no_lisp else sorted(widgets), "lispWords": {} if args.no_lisp else pairs,
-           "dbl": DOUBLES}
+           "dbl": DOUBLES, "prog": PROG}
+    if args.dst and glossary and name_table(glossary):  # имена из глоссария — и внутри фраз (Google напрямую)
+        cfg["names"] = {"lang": args.dst.lower(), "t": name_table(glossary)}
     if web:  # не SugarCube: переводим всё, что появляется на странице
         prof = web_profile(game.text)
         cfg.update(engine="web", roots=prof["roots"], noSel=prof["noSel"], waitSel=prof["waitSel"],
@@ -8426,15 +9500,12 @@ def run_live(args, game, game_path, engine, key, glossary):
               f"слова {', '.join(f'{v}→{w}' for v, w in list(pairs.items())[:6]) or '—'}", file=sys.stderr)
     if not args.console:  # -l / --live или --import: только файл
         write_portable()
-        print("\nКак играть:\n  • ПК: откройте этот файл двойным щелчком (окно скрипта не нужно).\n"
-              "  • Android: скопируйте на телефон этот файл вместе с папками игры (картинки и т.п.) и откройте "
-              f"его браузером или JoiPlay.\n  Язык выбирается в игре: {where}. Там же «Исправить фразу» — "
-              "свой вариант перевода, если Google ошибся.\n"
-              "  Нужен интернет для нового текста. Если Google не пускает браузер, в боковой панели будет "
-              "«нет связи с Google» — тогда играйте через -c (--console-live) на ПК.\n"
-              "  Переведённое на телефоне: «Перевод» → «Сохранить переводы в файл», затем на ПК\n"
-              f"      python {PROG_CMD} \"{args.input}\" -i <этот файл>\n"
-              "  — всё попадёт в этот файл игры.", file=sys.stderr)
+        print("\nГотово: перевод на лету встроен в файл игры (оригинальный файл не менялся).\n"
+              "  ПК: откройте этот файл двойным щелчком (окно скрипта не нужно). Android: скопируйте его на\n"
+              "  телефон вместе с папками игры (картинки и т.п.) и откройте браузером или JoiPlay.\n"
+              + live_howto(where, args.input) + "\n"
+              "  Если Google не пускает браузер, в панели будет «нет связи с Google» — тогда играйте через -c на ПК.",
+              file=sys.stderr)
         return
     print("Режим «перевод на лету»." + (f" Язык по умолчанию: {args.dst}." if args.dst else
                                         f" Язык выбирается в игре ({where})."), file=sys.stderr)
@@ -9578,7 +10649,7 @@ del _rut_setup
 
 def rpy_runtime_rpy(lang):
     body = "\n".join(("    " + x if x.strip() else "") for x in RPY_RUNTIME.strip("\n").split("\n"))
-    return (f"# sugarcube_translate: машинный перевод на «{lang}» — текст подменяется только при показе.\n"
+    return (f"# RUT: машинный перевод на «{lang}» — текст подменяется только при показе.\n"
             f"# Вернуть оригинал: удалите {RUT_RPY}.rpy, {RUT_RPY}.rpyc и {RUT_JSON} (или Alt+T в игре).\n"
             "init 999 python:\n" + body + "\n")
 
@@ -9716,10 +10787,10 @@ def rpy_remove(g):
 
 
 # Модуль перевода на лету для игры (Python 2 и 3, Ren'Py 6.99–8.x). Только ASCII: Ren'Py 7 сам
-# переписывает не-ASCII строки в коде, а это ломает сложные выражения. Русские подписи — в RPY_LIVE_UI.
+# переписывает не-ASCII строки в коде, а это ломает сложные выражения. Русские подписи — в UI_TEXT.
 RPY_LIVE_RUNTIME = r'''
 def _rut_live_setup():
-    # sugarcube_translate: live machine translation for Ren'Py.
+    # RUT: live machine translation for Ren'Py.
     # The game's script and code are not changed: text is translated at the moment it is shown.
     # Works with Ren'Py 6.99-8.x (Python 2 and 3). This source must stay ASCII-only.
     import json
@@ -9740,16 +10811,7 @@ def _rut_live_setup():
     MAIN = threading.current_thread()
 
     LOG_FILE = os.environ.get("RUT_LOG")
-
-    def log(*args):
-        try:
-            msg = u"[rut] " + u" ".join(u"%s" % (a,) for a in args) + u"\n"
-            if LOG_FILE:
-                with open(LOG_FILE, "ab") as f:
-                    f.write(msg.encode("utf-8"))
-            sys.stderr.write(msg.encode("utf-8") if PY2 else msg)
-        except Exception:
-            pass
+    LOGBUF = []  # the last lines of the log: they go into the report (rut_report.txt)
 
     def u(x):
         if isinstance(x, T_BYTES):
@@ -9758,6 +10820,33 @@ def _rut_live_setup():
             except Exception:
                 return x.decode("latin-1")
         return x
+
+    def txt(a):
+        # anything -> text, never an exception
+        try:
+            if isinstance(a, T_TEXT):
+                return a
+            if isinstance(a, T_BYTES):
+                return u(a)
+            return u"%s" % (a,)
+        except Exception:
+            try:
+                return u(repr(a))
+            except Exception:
+                return u"?"
+
+    def log(*args):
+        try:
+            line = u" ".join(txt(a) for a in args)
+            LOGBUF.append((time.time(), line))
+            del LOGBUF[:-80]
+            msg = u"[rut] " + line + u"\n"
+            if LOG_FILE:
+                with open(LOG_FILE, "ab") as f:
+                    f.write(msg.encode("utf-8"))
+            sys.stderr.write(msg.encode("utf-8") if PY2 else msg)
+        except Exception:
+            pass
 
     def read_game(name):
         f = E.file(name)
@@ -9792,14 +10881,19 @@ def _rut_live_setup():
         return st.src if (st.off or st.lang == u"off") else st.lang
 
     def ui_t(k, default):
+        # the words of the panel: the table of the script (Russian, English), the English default in the code if
+        # the key is not there; other languages - the English text through the same translator
         l = ui_lang()
+        en = UI.get(u"en")
+        if isinstance(en, dict) and isinstance(en.get(k), T_TEXT) and en.get(k):
+            default = en[k]
         d = UI.get(l) or UI.get(base_lang(l))
         if isinstance(d, dict):
             v = d.get(k)
             return v if isinstance(v, T_TEXT) and v else default
         if base_lang(l) == u"en" or base_lang(st.src) != u"en" or st.web:
             return default
-        return ui_machine(default, l)  # other languages: the English text through the same translator
+        return ui_machine(default, l)
 
     def ui_machine(text, lang):
         m = st.ui_memo.setdefault(lang, {})
@@ -9862,6 +10956,9 @@ def _rut_live_setup():
     st.q = {}
     st.seq = 0
     st.inflight = set()
+    st.fg = set()  # asked for the text on the screen (not the lines ahead): "..." at the button while it waits
+    st.lang_prev, st.lang_prev_until = None, 0.0
+    st.busy_toast = False
     st.events = {}
     st.waiting = {}
     st.arrived = []
@@ -9921,6 +11018,25 @@ def _rut_live_setup():
     st.touched = {}
     st.err_logged = set()
     st.web = bool(getattr(R, "emscripten", False))
+    # for the report (rut_report.txt)
+    st.t0 = time.time()
+    st.errs = {}  # where -> [times, first time, the exception, traceback, last time]
+    st.err_order = []
+    st.cnt = {}
+    st.hooks = {}
+    st.tr_time = [0, 0.0, 0.0]  # requests to the translator: how many, seconds in total, the longest
+    st.report_due = 0.0
+    st.report_why = u""
+    st.report_t = 0.0
+    st.rp_err = None  # Ren'Py's own error screen: [time, short text, full text]
+    st.untr = {}  # text that stayed on the screen in the original: [times seen, first, last, code, why, where]
+    st.untr_prev = set()
+    st.samp_next = 0.0
+    st.samp_iv = 5.0
+    st.dg_cache = {}
+    st.snaps = []  # what was on the screen when the button "Save a report" was pressed: [time, lines]
+    st.samp_ms = [0, 0, 0]  # looking at the screen: the last time (ms), the longest, how many times
+    st.report_n = 0
 
     MO, MC = u"\u27e6", u"\u27e7"
     MARK_RE = re.compile(u"\u27e6(\\d+)\u27e7")
@@ -9935,7 +11051,7 @@ def _rut_live_setup():
     FONT = "DejaVuSans.ttf"
     UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
           "Chrome/124.0 Safari/537.36")
-    PA_KEY = "AIzaSyATBXajvzQLTDHEQbcpq0Ihe0vWDHmO520"
+    PA_KEY = CFG.get("paKey") or ""
 
     try:
         st.font = FONT if E.loadable(FONT) else None
@@ -9944,12 +11060,49 @@ def _rut_live_setup():
         st.font, st.font_bold = FONT, False
 
     def base_lang(l):
-        return (l or u"").split(u"-")[0].lower()
+        return (l or u"").split(u"~")[0].split(u"-")[0].lower()  # "ru~fm" - Russian with the speaker's gender
+
+    def safe_repr(e):
+        try:
+            return u(repr(e))
+        except Exception:
+            return u"<%s>" % (type(e).__name__,)
+
+    # trouble with the network, the translator or a font file is not an error of the module: no report by itself
+    QUIET_ERRS = (u"google ", u"translate", u"server", u"manual", u"locale", u"font ", u"report", u"save",
+                  u"load")
+
+    def bump(k, n=1):
+        st.cnt[k] = st.cnt.get(k, 0) + n
 
     def err_once(where, e):
-        if where not in st.err_logged:
+        # every error of the module is caught: the first one of a kind goes to the log (with its place in the
+        # code, for the report), the next ones are only counted
+        try:
+            now = time.time()
+            rec = st.errs.get(where)
+            if rec is not None:
+                rec[0] += 1
+                rec[4] = now
+                return
+            if len(st.errs) >= 60:
+                bump("more_errors")
+                return
+            tb = u""
+            try:
+                import traceback
+                tb = u(traceback.format_exc())
+            except Exception:
+                pass
+            st.errs[where] = [1, now, safe_repr(e), tb, now]
+            st.err_order.append(where)
             st.err_logged.add(where)
-            log(where, repr(e))
+            log(where, safe_repr(e))
+            if not txt(where).startswith(QUIET_ERRS):
+                st.report_why = u"an error in the module: " + txt(where)
+                st.report_due = now + 2.0
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Files on the player's device (save folder): learned translations and settings
@@ -10012,7 +11165,7 @@ def _rut_live_setup():
         p = user_path()
         if not p or st.saving:
             return False
-        snap = {"format": "sugarcube_translate-live", "version": 1, "engine": "renpy", "src": st.src,
+        snap = {"format": "RUT-live", "version": 1, "engine": "renpy", "src": st.src,
                 "game": u"%s" % (getattr(C, "name", "") or ""), "prefs": dict(st.prefs),
                 "langs": dict((l, dict(m)) for l, m in st.user.items() if m),
                 "manual": dict((l, sorted(s)) for l, s in st.user_manual.items() if s),
@@ -10166,7 +11319,7 @@ def _rut_live_setup():
             return "one" if n == 1 else ("two" if n == 2 else "other")
         if l in NOPLURAL:
             return "other"
-        if l == u"fr" or (l == u"pt" and lang.lower() != u"pt-pt"):
+        if l == u"fr" or (l == u"pt" and lang.split(u"~")[0].lower() != u"pt-pt"):
             return "one" if n in (0, 1) else "other"
         return "one" if n == 1 else "other"
 
@@ -10522,6 +11675,650 @@ def _rut_live_setup():
             return False
 
     # ------------------------------------------------------------------
+    # Names inside lines (panel - More - Characters - "Names in lines"): "Violet, come here!" - Google may take
+    # the name for a word ("Fioletovaya, idi syuda"). After the translation the character's name must be in it
+    # (written as the name is translated, in any case form); if it is not, the line is translated again with
+    # the name already written in the target language. Lines where Google got the name right keep its cases.
+    # ------------------------------------------------------------------
+
+    N_STOP = set(u"will may can hope mark bill rob sue pat art frank rich faith joy dawn eve june april august "
+                 u"summer autumn winter spring sunny lucky".split())  # at the start of a sentence: a word
+    N_TITLES = set(u"mr mrs ms miss dr sir lady lord aunt uncle mister madam".split())
+    N_VOW = u"aeiouy\u0430\u0435\u0451\u0438\u043e\u0443\u044b\u044d\u044e\u044f\u0439\u044c\u0456\u0457\u0454"  # vowels, y and soft sign: the end a case form changes
+    N_LEAD = re.compile(u"(?:\u27e6\\d+\u27e7\\s*)+$")
+    st.n_tab, st.n_next, st.n_checked = {}, 0.0, set()
+
+    def n_mode():
+        return st.prefs.get("nmode") == u"on" and st.name_tr and SRC_SCRIPT == u"lat"
+
+    def n_tokens(n):
+        # the name as lines use it: "Violet", "Violet Smith" -> "Violet" (not "Mrs. Smith")
+        if u"{" in n or len(n) > 40:
+            return []
+        w = n.split()
+        if w and len(w) <= 2 and re.match(u"^[A-Z][a-z]{2,}$", w[0]) and w[0].lower() not in N_TITLES:
+            return [w[0]]
+        return []
+
+    def n_refresh(lang):
+        # [(name, its translation, the start of it that every case form keeps)] - made here (main thread),
+        # the translating thread only reads it
+        real = (lang or u"").split(u"~")[0]
+        if not real or real == u"off":
+            return
+        out = []
+        for n in sorted(names()):
+            for tok in n_tokens(n):
+                v = name_text(tok, real)
+                if not v or v.lower() == tok.lower() or (has_script(v, u"lat") and lang_script(real) != u"lat"):
+                    continue
+                stem = v[:-1] if len(v) >= 3 and v[-1].lower() in N_VOW else v
+                out.append((tok, v, stem.lower()))
+        st.n_tab[real] = out
+
+    def n_has(r, stem, real):
+        lo = r.lower()
+        i = lo.find(stem)
+        cj = lang_script(real) == u"han"  # Chinese, Japanese: words without spaces
+        while i >= 0:
+            if cj or i == 0 or not lo[i - 1].isalnum():
+                return True
+            i = lo.find(stem, i + 1)
+        return False
+
+    def n_protect(k, r, lang):
+        # the line with the names written in the target language, if the translation lost them (else None)
+        real = lang.split(u"~")[0]
+        tab = st.n_tab.get(real)
+        if not tab or not isinstance(r, STR_TS):
+            return None
+        spans = []
+        for tok, v, stem in tab:
+            if tok not in k or n_has(r, stem, real):
+                continue
+            for m in re.finditer(u"(?<![A-Za-z0-9_'\u2019-])" + re.escape(tok) + u"(?![A-Za-z0-9_-])", k):
+                pre = N_LEAD.sub(u"", k[:m.start()]).rstrip()
+                if (not pre or pre[-1] in u".!?\u2026\"\u201c\u00ab(-\u2014:") and tok.lower() in N_STOP:
+                    continue  # "Will you come?" - the word, not the name
+                spans.append((m.start(), m.end(), v))
+        if not spans:
+            return None
+        out = k
+        for a, b, v in sorted(spans, reverse=True):
+            out = out[:a] + v + out[b:]
+        return out
+
+    def n_fix(lang, keys, hints, force, res):
+        redo = []
+        for i, (k, r) in enumerate(zip(keys, res)):
+            p = n_protect(k, r, lang) if r else None
+            if p is not None:
+                redo.append((i, p))
+        if not redo:
+            return res
+        bump("n_redo")
+        try:
+            got = translate_core(lang, [p for _, p in redo], [hints[i] for i, _ in redo], force, True)
+        except Exception as e:
+            err_once("names", e)
+            return res
+        res = list(res)
+        for (i, _), g in zip(redo, got or []):
+            if g and marks_ok(keys[i], g):
+                res[i] = g
+                bump("n_fixed")
+        return res
+
+    # ------------------------------------------------------------------
+    # Speaker gender (Ren'Py only: only here the game says who speaks). "I was tired" -> Russian "ustal" (he)
+    # or "ustala" (she); "you are ready" -> "gotov" / "gotova". Google does not know who speaks, so a line with
+    # "I"/"you" goes to it inside a frame: She said to him: "I was tired." - and the part in quotes is taken
+    # back. Modes (panel - More - Character gender): off (default), ask (a question about every new
+    # character), auto (by the name: Alice - she, Mr. Smith - he). Lines without "I"/"you" are not touched.
+    # ------------------------------------------------------------------
+
+    G_LANGS = set(u"ru uk be pl cs sk sl hr sr bs bg mk lt lv he iw ar fr es it pt ro ca hi".split())
+    G_FIRST = re.compile(u"(?<![\\w'\u2019])(?:i(?:['\u2019](?:m|ve|ll|d))?|me|my|mine|myself)(?![\\w'\u2019])", re.I)
+    G_SECOND = re.compile(u"(?<![\\w'\u2019])(?:you(?:['\u2019](?:re|ve|ll|d))?|your|yours|yourself|yourselves|"
+                          u"ya|y['\u2019]all)(?![\\w'\u2019])", re.I)
+    G_QUOTES = u"\"\u201c\u201d\u00ab\u00bb\u201e"
+    G_OPEN = u"\"\u00ab\u201e\u201c\u201d\u300c\u2039"
+    G_CLOSE = u"\"\u00bb\u201c\u201d\u300d\u203a\u201f"
+    G_NARR = u"\u0001n"  # the narrator (no name): first-person narration of the main character
+    G_ME = u"\u0001m"    # the main character answers (choices, buttons under a line of dialogue)
+    G_F = set(u"""mary patricia jennifer linda elizabeth barbara susan jessica sarah karen lisa nancy betty margaret
+        sandra ashley kimberly emily donna michelle carol amanda dorothy melissa deborah stephanie rebecca sharon laura
+        cynthia kathleen amy angela shirley anna brenda pamela emma nicole helen samantha katherine christine debra
+        rachel carolyn janet catherine maria heather diane ruth julie olivia joyce virginia victoria kelly lauren
+        christina joan evelyn judith megan andrea cheryl hannah jacqueline martha gloria teresa ann sara madison frances
+        kathryn janice jean abigail alice judy sophia grace denise amber doris marilyn danielle beverly isabella theresa
+        diana natalie brittany charlotte marie kayla alexis lori alyssa jane jenny jenna jill joanna jocelyn josephine
+        julia juliet june kate katie katy kara kristen kristina lana leah lena leila lily lilly lucy luna lydia mabel
+        maggie mandy mara margot marina marla matilda maya melanie mia mila miranda molly monica nadia naomi nina nora
+        paige paula penelope penny phoebe piper polly priscilla rachael rose rosie ruby sabrina sally scarlett selena
+        serena sienna skye sofia sonia stella summer susie tara tessa tiffany tina tracy valerie vanessa vera veronica
+        vicky violet wendy whitney willow yvonne zoe zoey ada adele adriana agatha aileen aimee alana alexa alexandra
+        alicia alina alison allison amelia anastasia angelica angie annabelle annie april ariana ariel astrid audrey
+        aurora autumn ava bella belle bianca bonnie brianna bridget brooke brooklyn camila camille candice cara carla
+        carmen caroline cassandra cassie catalina cecilia celeste celia chelsea chloe clara claire claudia cleo colleen
+        cora courtney crystal daisy dana daphne darla dawn delilah destiny eden edith eileen elaine eleanor elena eliza
+        ella ellie elise eloise elsa elsie emilia emilie erica erika esther eva eve evie faith fiona flora freya gabriella
+        gabrielle gemma georgia gina giselle gwen gwendolyn hailey haley harper hazel heidi helena holly hope imogen
+        ingrid irene iris isabel isabelle ivy jade jasmine jessie jodie joy kaitlyn kassandra kathy kayleigh keira kiara
+        kira kylie lacey layla lea leona lexi lila lillian liz liza lola lorena lorraine louise lucia lucille lyra
+        mackenzie madeline madelyn maddie mae marcia marge marian mariana marissa marta maxine meg melody mercedes
+        meredith mira misty nadine natasha nellie nikki noelle norma olive opal patty pearl petra raven reba regina
+        renee rhea rita roberta rosa rosalie rosemary roxanne roxy sabine sadie samara sandy savannah selina shannon
+        sheila sherry shelby sierra silvia simone sophie stacy stacey sue suzanne sylvia tabitha tamara tanya tatiana
+        thea tiana trinity trish trixie ursula vivian wanda winnie yasmin yolanda zara zelda becky beth cathy debbie
+        ellen ginger janie jo karin lara lauren lesley lucinda mandy marylin miriam nora rhonda sasha sue tammy trudy
+        sakura hana aiko akane akari ayaka ayame chika chiyo emi haruka hikari hitomi kaede kana kanna kaori kasumi
+        keiko kumiko mai maki mami mana mari mayu megumi mei midori miki minami misaki mio misato mitsuki miyu momo
+        nanami nao naoko natsuki noriko reiko rin rina saki sayaka shiori suzu tomoko yui yoko yuka yukari yumi yuna
+        yuuko yuko asuka rika ritsuko haruhi kyoko konata anya katya masha olga sveta yulia irina oksana galina nastya
+        brooke brook vivienne stephanie bethany kelsey lindsey lindsay kirsten kristin maeve niamh siobhan ciara
+        bronwyn poppy millie tilly lottie hattie harriet beatrice florence agnes louisa cassidy mallory kendra kenna
+        sonya svetlana ekaterina natalia daria darya polina ksenia valentina valeria veronika viktoria yana becca
+        jess steph abby gabby cindy candy brandy peggy dolly milly emmy abbie kat lexie ashlee mckenzie kenzie
+        mom mum mommy mummy mother mama grandma granny grandmother aunt auntie sister sis niece daughter wife
+        girlfriend queen princess lady madam madame mrs ms miss duchess empress goddess witch nun maid mistress
+        waitress actress hostess landlady girl woman lass gal bride stepmom stepmother stepsister stepdaughter
+        headmistress policewoman""".split())
+    G_M = set(u"""james robert john michael david william richard joseph thomas charles christopher daniel matthew
+        anthony mark donald steven paul andrew joshua kenneth kevin brian george timothy ronald edward jason jeffrey ryan
+        jacob gary nicholas eric jonathan stephen larry justin scott brandon benjamin samuel gregory alexander frank
+        patrick raymond jack dennis jerry tyler aaron jose adam nathan henry douglas zachary peter kyle noah ethan
+        jeremy walter christian keith roger terry austin sean gerald carl harold dylan arthur lawrence jesse bryan billy
+        bruce gabriel joe logan albert willie alan eugene russell vincent philip bobby johnny bradley roy ralph randy
+        wayne louis harry howard fred ted tom tommy tim jim jimmy jake jeff mike mick mitch max leo liam lucas luke mason
+        oliver owen oscar otto rex rick ricky rob robbie ron rory ross ruben rufus seth simon stan steve stuart todd
+        travis trevor troy victor vince wade warren wes will xavier zack zach abe adrian alfred alvin andre andy angus
+        archie arnold axel barry ben benny bernard bill blake bob boris brad brendan brett brock bruno buck caleb calvin
+        cameron carlos cedric chad charlie chase chester clark claude clayton cliff clint clyde cody colin connor conrad
+        craig curtis dale damian damon dan danny darius darren dave dean derek desmond dex dexter diego dmitri dominic
+        don doug drake drew duke duncan dustin dwight earl ed eddie edgar elijah elliot elliott emil emmett enzo ernest
+        erik evan felix fernando finn fletcher floyd francis franklin gavin gene gilbert glen glenn gordon grant greg
+        gus guy hank hans harvey hector herbert homer hugh hugo ian igor isaac ivan jace jackson jared jasper javier jay
+        jerome joel jonah jorge julian julius kai karl ken kenny kurt lance lars leon leonard lewis lincoln lionel lloyd
+        lorenzo lou malcolm manuel marcus mario marshall martin marvin mateo matt maurice maxwell miles milo morris nate
+        neil nelson nick nico nigel norman oleg omar orlando pablo pete phil pierre preston quentin ramon randall raul
+        reggie reuben rhys richie rodney roland roman rudy russ ryder sal santiago sergei shane silas sonny spencer
+        stanley sterling sven teddy terrence theo theodore tobias toby tony tristan ulysses vernon viktor vlad wallace
+        walt wesley wilbur winston wyatt zane hiroshi takeshi kenji kenta kazuki daiki haruto hayato hiro hiroki ichiro
+        jiro kaito kazuya kenichi kota masaki naoki riku ryo ryota ryu satoshi shin shinji shota sota takumi taro
+        tatsuya tetsuya yusuke yuto takashi goro alexei andrei dima kolya misha nikolai pavel vanya vasya
+        dad daddy father papa grandpa granddad grandfather gramps uncle brother bro nephew son husband boyfriend
+        king prince lord sir mr mister duke emperor god priest monk butler waiter actor host landlord boy man guy dude
+        lad gentleman groom stepdad stepfather stepbrother stepson headmaster policeman""".split())
+    G_MA = set(u"luca joshua ezra nikita ilya kostya andrea noah elijah jonah isaiah zacharia".split())
+    G_PLAYER = set(u"me i you mc player hero heroine protagonist".split())
+    st.say_who, st.say_who_order = {}, []
+    st.g_last = None  # the gender of the last character (not the player) who spoke
+    st.g_ask = None   # [speaker id, shown name] - a question in the panel ("ask" mode); u"\u0001p" - the player
+    st.g_asked = set()
+
+    def g_mode():
+        m = st.prefs.get("gmode")
+        return m if m in (u"ask", u"auto") else u"off"
+
+    def g_can(lang):
+        # a language where the speaker's gender changes words, from English: who speaks is followed even with
+        # the gender off (switched on later, the lines on the screen change at once)
+        return base_lang(lang) in G_LANGS and base_lang(st.src) == u"en" and lang != u"off" and not st.off
+
+    def g_on(lang):
+        return g_mode() != u"off" and g_can(lang)
+
+    # Games that draw dialogue with their own screens (Ren'Py is not told who speaks): a name made right
+    # before a line in the same screen ("Claire" / "Have you seen my pencil?") is the speaker of the line;
+    # an empty name - the narrator. When the next line comes with the same name, the screen does not make
+    # the name again: the line keeps the speaker of its place in the screen while the name statement runs.
+    # Texts in buttons are not names or lines; in a screen with dialogue (and in the menu of choices)
+    # they are the answers of the main character.
+    st.tseq, st.lab_prev, st.spk, st.dlg, st.gp_seen = 0, None, {}, {}, set()
+    LAB_OK = re.compile(u"^[^\\W\\d_][^\\W\\d_'\u2019.\\-]*(?: [^\\W\\d_][^\\W\\d_'\u2019.\\-]*){0,2}$", re.U)
+    LAB_NOT = set(u"""back next skip auto save load menu settings options preferences prefs history log quit exit
+        yes no ok okay cancel close continue start return help inventory map shop store day chapter episode scene
+        part act morning afternoon evening night noon midnight today tomorrow yesterday note notes tip tips hint
+        info warning error journal diary quest quests objective objectives goal goals task tasks stats status
+        profile gallery achievements credits about tutorial welcome loading saving new choose select pick reply
+        answer question prompt replay rollback page level end the""".split())
+    BTN_F = set(["_textbutton", "_imagebutton", "_hotspot", "_button"])
+    P_KEYS = (u"player_name", u"playername", u"mc_name", u"mcname", u"pname", u"pc_name", u"hero_name",
+              u"heroine_name", u"main_name", u"your_name", u"protagonist_name", u"pov_name", u"povname",
+              u"name_player", u"mc_first_name", u"player_first_name")
+
+    def lab_like(t):
+        if not (2 <= len(t) <= 30) or not LAB_OK.match(t):
+            return False
+        w = t.split()
+        if not all(x[:1].isupper() for x in w):
+            return False
+        f = w[0].lower().rstrip(u".")
+        if f in LAB_NOT:
+            return False
+        if len(w) > 1 and t.isupper() and f not in N_TITLES:
+            return False  # "MORNING COFFEE" - a title, not a name
+        return True
+
+    def sl_where(scr):
+        # (the screen statement that makes this text, the screen's context, the nearest button statement
+        # around the text, made by a textbutton?) - from the calling frames
+        slot = ctx = None
+        tb = False
+        try:
+            BT = R.display.behavior.Button
+            f = sys._getframe(2)
+            n = 0
+            while f is not None and n < 80:
+                c = f.f_code.co_name
+                if c in BTN_F:
+                    tb = True
+                elif c == "execute":
+                    lo = f.f_locals
+                    node = lo.get("self")
+                    d = getattr(node, "displayable", None)
+                    if d is not None:
+                        if slot is None:
+                            slot, ctx = node, lo.get("context")
+                            if tb:
+                                return slot, ctx, node, True
+                        elif (isinstance(d, type) and issubclass(d, BT)) or getattr(d, "__name__", "") in BTN_F:
+                            return slot, ctx, node, False
+                elif (c == "update" or c == "update_generator") and f.f_locals.get("self") is scr:
+                    break  # the screen itself: nothing of it above
+                f = f.f_back
+                n += 1
+        except Exception:
+            pass
+        return slot, ctx, None, tb
+
+    def scr_speaker(s):
+        try:
+            return scr_speaker1(s)
+        except Exception as e:
+            err_once("speaker", e)
+            return None
+
+    def scr_speaker1(s):
+        if threading.current_thread() is not MAIN:
+            return None
+        try:
+            scr = R.display.screen._current_screen
+        except Exception:
+            scr = None
+        if scr is None:
+            return None
+        try:
+            n = getattr(scr, "screen_name", None)
+            n = n[0] if isinstance(n, tuple) and n else n
+            n = u(n) if isinstance(n, STR_TS) else u""
+        except Exception:
+            n = u""
+        if n.startswith(u"rut_"):
+            return None  # our own panel
+        k = id(scr)
+        slot, ctx, bnode, tb = sl_where(scr)
+        bk = id(bnode) if bnode is not None else None
+        t = re.sub(u"\\{[^{}]*\\}", u"", s).strip()
+        words = len(re.findall(u"[A-Za-z]{2,}", t))
+        d = st.dlg.get(k)
+        if (tb or bnode is not None) and words >= 2 and (n == u"choice" or (d is not None and bk not in d)):
+            return G_ME  # an answer of the main character: a choice, a button under the dialogue
+        if tb:
+            return None
+        if t.endswith(u":"):
+            t = t[:-1].strip()
+        so = id(slot) if slot is not None else None
+        sl = getattr(slot, "serial", None) if slot is not None else None
+        if not t:
+            st.lab_prev = (k, G_NARR, st.tseq, sl, bk, so, None)  # no name: the narrator
+            return None
+        if lab_like(t):
+            try:
+                tr = weakref.ref(st.cur_text) if st.cur_text is not None else None
+            except TypeError:
+                tr = None
+            st.lab_prev = (k, t, st.tseq, sl, bk, so, tr)
+            return None
+        if words < 3:
+            return None  # not a line of dialogue
+        key = (k, so) if so is not None else None
+        p = st.lab_prev
+        # the name right before the line, in the same button (if any) and from another statement (texts of a
+        # list - choices, saves - come from one statement)
+        if (p is not None and p[0] == k and p[2] == st.tseq - 1 and p[4] == bk
+                and (p[5] is None or p[5] != so)):
+            if len(st.spk) > 200:
+                st.spk.clear()
+                st.dlg.clear()
+            st.dlg.setdefault(k, set()).add(bk)
+            if p[1] != G_NARR:
+                new_name(p[1], p[6])
+            if key is not None:
+                try:
+                    ref = weakref.ref(scr)
+                except TypeError:
+                    ref = None
+                st.spk[key] = (p[1], p[3], ref)
+            return p[1]
+        e = st.spk.get(key) if key is not None else None
+        if e is None or (e[2] is not None and e[2]() is not scr):
+            return None
+        nc = getattr(ctx, "new_cache", None)
+        if e[1] is not None and isinstance(nc, dict) and e[1] not in nc:
+            return None  # the name is gone from the screen
+        return e[0]
+
+    def new_name(nm, ref):
+        # a name seen over lines in a screen of the game: translated as a name from now on (Violet - not a
+        # colour), and "Names inside lines" knows it
+        try:
+            ns = names()
+            if nm in ns or len(ns) >= 300 or not src_words(nm) or g_is_player(nm):
+                return
+            ns.add(nm)
+            for m in list(st.memo.values()):
+                m.pop(nm, None)
+            prefetch_names(st.lang)
+            if ref is not None:
+                st.later.append(ref)  # the name on the screen is translated again (Ren'Py made it already)
+        except Exception as e:
+            err_once("names", e)
+
+    def g_is_player(name):
+        # the name the game keeps for the main character: player_name = "Anna", nav["player_name"]
+        lo = name.strip().lower()
+        if not lo:
+            return False
+        if lo in G_PLAYER:
+            return True
+        try:
+            sd = R.store.__dict__
+            for k in P_KEYS:
+                v = sd.get(k)
+                if isinstance(v, STR_TS) and u(v).strip().lower() == lo:
+                    return True
+            for k, v in list(sd.items()):
+                if isinstance(v, dict) and not k.startswith("_"):
+                    for pk in P_KEYS:
+                        x = v.get(pk)
+                        if isinstance(x, STR_TS) and u(x).strip().lower() == lo:
+                            return True
+        except Exception:
+            pass
+        return False
+
+    def g_char(ch):
+        # (id, shown name) of the speaker: id - the name as the game wrote it ("[mcname]", "Alice")
+        if ch is None:
+            return G_NARR, u""
+        n = getattr(ch, "name", None)
+        if not isinstance(n, STR_TS) or not u(n).strip():
+            return G_NARR, u""
+        raw = u(n)
+        disp = raw
+        try:
+            if getattr(ch, "dynamic", False):
+                disp = u(R.python.py_eval(raw))
+                raw = u"\u0001d" + raw
+            elif u"[" in raw:
+                disp = u(orig_sub(raw, None, False, True)[0])
+        except Exception:
+            pass
+        return raw, re.sub(u"\\{[^{}]*\\}", u"", disp).strip()[:40]
+
+    def g_guess(raw, disp):
+        # auto: by the name (Alice - f, Mr. Smith - m, Mom - f); the player: a name from a variable ([mc])
+        low = disp.lower()
+        words = re.findall(u"[a-z]+", low)
+        if low.strip() in G_PLAYER or raw.startswith(u"\u0001d") or u"[" in raw:
+            return u"p"
+        if not words:
+            return u"x"
+        if words[0] in G_F:
+            return u"f"
+        if words[0] in G_M:
+            return u"m"
+        for w in words[1:]:
+            if w in G_F:
+                return u"f"
+            if w in G_M:
+                return u"m"
+        w = words[0]
+        if len(w) >= 3 and w not in G_MA and (w.endswith(u"a") or w.endswith(u"ette") or w.endswith(u"elle")
+                                                 or w.endswith(u"ine") or w.endswith(u"nne") or w.endswith(u"ko")
+                                                 or w.endswith(u"mi")):
+            return u"f"
+        return u"x"
+
+    def g_player():
+        pg = st.prefs.get("pg")
+        if pg in (u"m", u"f"):
+            return pg
+        if pg is None and g_mode() == u"auto":  # the game's own variable: player_gender = "female"
+            try:
+                for k, v in list(R.store.__dict__.items()):
+                    if (isinstance(v, STR_TS) and re.match(u"^(?:player|mc|pc|hero|main)_?(?:gender|sex)$", u(k), re.I)):
+                        x = u(v).strip().lower()
+                        if x in (u"f", u"female", u"woman", u"girl", u"she"):
+                            return u"f"
+                        if x in (u"m", u"male", u"man", u"boy", u"he"):
+                            return u"m"
+            except Exception:
+                pass
+        return u"x"
+
+    def g_state(sid, disp, ask):
+        # m / f / p (the player) / x (unknown or "does not matter") of a speaker
+        if sid == G_NARR or sid == G_ME:
+            return u"p"
+        gc = st.prefs.setdefault("gchars", {})
+        e = gc.get(sid)
+        if not (isinstance(e, list) and len(e) >= 3):
+            e = gc[sid] = [u"x", disp or u"", u"?"]
+            st.save_due = True
+        if disp and e[1] != disp:
+            e[1] = disp
+        if e[2] == u"u" or e[2] == u"g" or (e[2] == u"a" and g_mode() == u"auto"):
+            return e[0]
+        if sid not in st.gp_seen:
+            st.gp_seen.add(sid)
+            if g_is_player(e[1] or sid):  # the main character's name ("You", the name the player typed)
+                e[0], e[2] = u"p", u"g"
+                st.save_due = True
+                return u"p"
+        if g_mode() == u"auto":
+            e[0], e[2] = g_guess(sid, e[1] or sid), u"a"
+            st.save_due = True
+            return e[0]
+        if ask and sid not in st.g_asked and st.g_ask is None:
+            st.g_ask = [sid, e[1] or sid]
+        return u"x"
+
+    def g_lang(s, lang, sid, last, ask=False):
+        # the language of the translation with the gender of who speaks and to whom: "ru~fm" - she to him
+        if sid is None or not g_on(lang):
+            return None
+        need_s, need_a = bool(G_FIRST.search(s)), bool(G_SECOND.search(s))
+        if not (need_s or need_a) or any(ch in G_QUOTES for ch in s):
+            return None
+        had = st.g_ask is None
+        stt = g_state(sid, u"", ask and need_s)
+        pg = g_player()
+        mc = stt == u"p" and sid != G_NARR  # the main character speaks: to the one who spoke last
+        if (ask and pg == u"x" and g_mode() == u"ask" and st.prefs.get("pg") is None and st.g_ask is None
+                and u"\u0001p" not in st.g_asked and ((need_s and stt == u"p") or (need_a and not mc))):
+            st.g_ask = [u"\u0001p", u""]
+        if had and st.g_ask is not None and len(st.g_ask) == 2:
+            st.g_ask.append(s)  # the line is shown with the question
+        sg = pg if stt == u"p" else stt
+        ag = (last or u"x") if mc else pg
+        sx = sg if need_s and sg in (u"m", u"f") else u"x"
+        ax = ag if need_a and ag in (u"m", u"f") else u"x"
+        if sx == u"x" and ax == u"x":
+            return None
+        return lang + u"~" + sx + ax
+
+    def g_who(who):
+        # the speaker of a line further in the script (for translating ahead): "e" -> the character e
+        if who is None:
+            return G_NARR
+        if not isinstance(who, STR_TS):
+            return None
+        w = u(who).strip()
+        if re.match(u"^[A-Za-z_][A-Za-z0-9_]*$", w):
+            ch = getattr(R.store, w, None)
+            if isinstance(ch, R.character.ADVCharacter):
+                return g_char(ch)[0]
+            return None
+        m = re.match(u"^[\"']([^\"'\\[{]+)[\"']$", w)
+        return m.group(1) if m else None
+
+    def g_after(sid):
+        # whom the main character answers: the last other character who spoke
+        stt = g_state(sid, u"", False)
+        if sid != G_NARR and stt in (u"m", u"f"):
+            st.g_last = stt
+
+    def g_set_mode(m):
+        st.prefs["gmode"] = m
+        st.g_ask = None
+        st.save_now = True
+        if st.panel == "gask":
+            close_panel()
+        refresh_everything()
+        restart()
+
+    def g_set_player(v):
+        st.prefs["pg"] = v
+        if v in (u"m", u"f") and g_mode() == u"off":
+            st.prefs["gmode"] = u"auto"  # the gender was off: chosen for the hero - it is wanted
+            st.g_ask = None
+        st.save_now = True
+        refresh_everything()
+        restart()
+
+    def g_answer(sid, v):
+        st.g_asked.add(sid)
+        st.g_ask = None
+        if sid == u"\u0001p":
+            st.prefs["pg"] = v if v in (u"m", u"f") else u""
+        else:
+            gc = st.prefs.setdefault("gchars", {})
+            e = gc.get(sid) if isinstance(gc.get(sid), list) else [u"x", u"", u"?"]
+            gc[sid] = [v, e[1] if len(e) > 1 else u"", u"u"]
+        st.save_now = True
+        st.panel = "main"
+        close_panel()
+        refresh_everything()
+
+    def g_dismiss():
+        if st.g_ask is not None:
+            st.g_asked.add(st.g_ask[0])
+            st.g_ask = None
+
+    def g_cycle(sid):
+        gc = st.prefs.setdefault("gchars", {})
+        e = gc.get(sid)
+        if not isinstance(e, list) or len(e) < 3:
+            return
+        order = [u"f", u"m", u"p", u"x"]
+        e[0] = order[(order.index(e[0]) + 1) % 4] if e[0] in order else u"f"
+        e[2] = u"u"
+        st.save_now = True
+        refresh_everything()
+        restart()
+
+    def g_note(s, sid):
+        # which speaker a line on the screen belongs to: when it is translated again (Refresh, a new
+        # gender chosen) the right gender is used
+        if s not in st.say_who:
+            st.say_who_order.append(s)
+            if len(st.say_who_order) > 400:
+                for x in st.say_who_order[:200]:
+                    st.say_who.pop(x, None)
+                del st.say_who_order[:200]
+        st.say_who[s] = (sid, st.g_last)
+
+    def g_frame(k, sx, ax):
+        subj = {u"m": u"He", u"f": u"She"}.get(sx, u"Someone")
+        obj = {u"m": u" to him", u"f": u" to her"}.get(ax, u"")
+        return u"%s said%s: \"%s\"" % (subj, obj, k)
+
+    def g_unframe(r, k):
+        # She said to him: <<I was tired.>> -> the part in quotes (None - the frame did not come back whole)
+        if not isinstance(r, STR_TS):
+            return None
+        r = u(r).strip()
+        i = -1
+        for n, ch in enumerate(r[:90]):
+            if ch in G_OPEN:
+                i = n
+                break
+            if ch == u"\u27e6":
+                return None
+        if i <= 0:
+            return None
+        j = -1
+        for n in range(len(r) - 1, i, -1):
+            if r[n] in G_CLOSE:
+                j = n
+                break
+        if j < 0:
+            return None
+        tail = r[j + 1:].strip()
+        if len(tail) > 3 or any(ch.isalnum() for ch in tail):
+            return None
+        inner = r[i + 1:j].strip()
+        if not inner:
+            return None
+        ek = k.rstrip()[-1:]
+        if ek in u".!?\u2026" and inner[-1:] not in u".!?\u2026\u3002\u0964\u061f" and tail[:1]:
+            inner += tail[:1]  # <<Estoy cansada>>. - the full stop was outside the quotes
+        elif ek and ek not in u".!?\u2026" and inner[-1:] in u".\u3002\u0964" and inner[-3:] != u"...":
+            inner = inner[:-1]  # Google added a full stop the original did not have
+        if not marks_ok(k, inner):
+            return None
+        return inner
+
+    def translate_g(glang, keys, hints, force):
+        lang, sa = glang.split(u"~", 1)
+        sa = (sa + u"xx")[:2]
+        framed = [g_frame(k, sa[0], sa[1]) for k in keys]
+        res = None
+        if st.server and time.time() >= st.server_down_until:
+            try:  # through the script window (it does not put these lines into the game)
+                res = via_server(lang, framed, hints, force, True)
+            except Exception as e:
+                st.server_down_until = time.time() + 30
+                err_once("server", e)
+                start_probe()
+        if not res or not any(res):
+            try:
+                res = via_google(lang, framed, hints)
+            except Exception as e:
+                err_once("gender google", e)
+        res = list(res or [None] * len(keys))
+        out, plain = [], []
+        for i, (k, r) in enumerate(zip(keys, res)):
+            v = g_unframe(r, k) if r else None
+            if v is None and r:
+                plain.append(i)
+                bump("g_unframe_fail")
+            elif v is not None:
+                bump("g_ok")
+            out.append(v)
+        if plain:  # the frame did not come back whole: the line as it is (without the gender)
+            try:
+                pr = translate(lang, [keys[i] for i in plain], [hints[i] for i in plain], force)
+                for i, v in zip(plain, pr):
+                    out[i] = v
+            except Exception as e:
+                err_once("gender plain", e)
+        return out
+
+    # ------------------------------------------------------------------
     # Looking up a translation
     # ------------------------------------------------------------------
 
@@ -10586,6 +12383,11 @@ def _rut_live_setup():
                 ra.discard(k)
                 if k not in st.manual.get(lang, ()):
                     request(lang, k, info, 0, True)  # half-translated last time: once more, in the background
+            if req and st.n_tab and (lang, k) not in st.n_checked and n_mode():
+                st.n_checked.add((lang, k))
+                if k not in st.manual.get(lang, ()) and n_protect(k, v, lang) is not None:
+                    if request(lang, k, info, 0, True):  # a name got lost in it: once more, the name kept
+                        register((lang, k))
             v = stored_fix(lang, k, v)
             r = unmark(v, info, m)
             if r is not None:
@@ -10631,14 +12433,15 @@ def _rut_live_setup():
         except TypeError:
             pass
 
-    def may_ask(s):
+    def may_ask(s, literal=False):
         # while Ren'Py predicts screens (to show them fast later) text is translated too: the prepared
-        # widgets are reused as they are. Only raw text with [variables] is skipped there.
+        # widgets are reused as they are. Only raw text with [variables] is skipped there; text shown as it is
+        # (substitute=False: "ALICE STAGE 0 [SIDE PROFILE]" on a placeholder picture) has no variables.
         if predicting():
-            return u"[" not in s, 0
+            return literal or u"[" not in s, 0
         return True, None
 
-    def live_text(s, wait=False, kind=None, apply=True):
+    def live_text(s, wait=False, kind=None, apply=True, literal=False, fb=None, gask=False):
         if not isinstance(s, STR_TS) or not s:
             return None
         s = u(s)
@@ -10647,7 +12450,7 @@ def _rut_live_setup():
         full = st.pause_map.get(s)
         if full is not None:
             # dialogue that was shown without its {w}/{p} pauses (translation came late)
-            r = live_text(full, False, kind, apply)
+            r = live_text(full, False, kind, apply, literal, fb)
             if not r:
                 return None
             r = strip_pauses(r)
@@ -10655,6 +12458,15 @@ def _rut_live_setup():
                 note_out(r)
             return r
         lang = st.lang
+        gl = None
+        w = st.say_who.get(s) if st.say_who else None
+        if w is not None:
+            try:
+                gl = g_lang(s, lang, w[0], w[1], gask)
+            except Exception as e:
+                err_once("gender", e)
+            if gl:
+                lang = gl
         memo = st.memo.get(lang)
         if memo is None:
             memo = st.memo[lang] = {}
@@ -10663,7 +12475,7 @@ def _rut_live_setup():
             if r is None and wanted(s, lang):
                 info = mark(s)
                 if info is not None:
-                    req, pr = may_ask(s)
+                    req, pr = may_ask(s, literal)
                     r = lookup(info, lang, req, 2 if pr is None else pr)[0]
             if st.cur_text is not None and wanted(s, lang):
                 note_src(s, u"say")
@@ -10685,6 +12497,10 @@ def _rut_live_setup():
                 if r != s:
                     note_out(r)
                 memo[s] = r
+            else:
+                r = prev_tr(s, None, lang)
+                if r is not None:
+                    note_out(r)
             return r or None
         if not wanted(s, lang):
             memo[s] = u""
@@ -10693,19 +12509,37 @@ def _rut_live_setup():
         if info is None:
             memo[s] = u""
             return None
-        req, pr = may_ask(s)
+        req, pr = may_ask(s, literal)
         pred = pr is not None
         r, key = lookup(info, lang, req, pr if pred else (3 if wait else 1))
         if r is None and wait and not pred and st.wait > 0 and not st.web and time.time() >= st.down_until:
+            t0 = time.time()
             wait_for([(lang, key)] if key else [], st.wait)
+            bump("wait_ms", int((time.time() - t0) * 1000))
             r, key = lookup(info, lang, True, 3)
             if r is None and key and (lang, key) in st.inflight:
                 st.down_until = time.time() + 20  # translator is slow: do not freeze every line, show text as is
         if kind:
             remember(kind, lang, s, info, key)
         note_src(s)
+        if r is None and gl:
+            # the gendered translation is not here yet: the usual one for now, or the one with the gender chosen
+            # before (it changes when the new one comes)
+            r = fb if fb is not None else lookup(info, st.lang, False)[0]
+            if r is None:
+                pre = st.lang + u"~"
+                for k2, m2 in list(st.memo.items()):
+                    if k2 != gl and k2.startswith(pre) and m2.get(s):
+                        r = m2[s]
+                        break
+            if r is not None and r != s:
+                note_out(r)
+            return r
         if r is None:
-            return None
+            r = prev_tr(s, info, lang)
+            if r is not None:
+                note_out(r)
+            return r
         if r != s:  # the same as the original (Google gave it back as is): it may be translated later
             note_out(r)
         if len(memo) > 30000:
@@ -10714,6 +12548,23 @@ def _rut_live_setup():
         if st.cur_text is not None:
             st.touched[id(st.cur_text)] = weakref.ref(st.cur_text)
         return r
+
+    def prev_tr(s, info, lang):
+        # another language was just chosen and the phrase is not translated into it yet: the translation into the
+        # language before stays on the screen until the new one comes (as in the browser), not the original
+        pl = st.lang_prev
+        if not pl or pl == lang or time.time() >= st.lang_prev_until:
+            return None
+        v = st.user_dict.get(pl, {}).get(s)
+        if v is None:
+            d = st.dicts.get(pl)
+            v = d.get(s) if d else None
+        if v is None:
+            m0 = st.memo.get(pl)
+            v = m0.get(s) if m0 else None
+        if v is None and info is not None:
+            v = lookup(info, pl, False)[0]
+        return v if v and v != s else None
 
     def remember(kind, lang, s, info, key):
         for x in st.recent:
@@ -10748,7 +12599,11 @@ def _rut_live_setup():
                 if f and time.time() - f < 60:
                     return False
                 if lk in st.inflight:
+                    if prio >= 1:
+                        st.fg.add(lk)
                     return True
+            if prio >= 1:
+                st.fg.add(lk)
             cur = st.q.get(lk)
             if cur is not None:
                 cur[0] = max(cur[0], prio)
@@ -10809,11 +12664,16 @@ def _rut_live_setup():
                 if not batch:
                     continue
                 lang, keys, hints, force = batch
+                t0 = time.time()
                 try:
                     res = translate(lang, keys, hints, force)
                 except Exception as e:
                     err_once("translate", e)
                     res = [None] * len(keys)
+                dt = time.time() - t0
+                st.tr_time[0] += 1
+                st.tr_time[1] += dt
+                st.tr_time[2] = max(st.tr_time[2], dt)
                 store(lang, keys, res, force)
             except Exception as e:
                 err_once("worker", e)
@@ -10836,10 +12696,13 @@ def _rut_live_setup():
                         st.dbl_seen.discard(lk)  # checked again when it is shown (stored_fix)
                 st.fail.pop(lk, None)
                 ok = True
+                bump("tr_ok")
             else:
                 st.fail[lk] = now
+                bump("tr_fail")
             with st.lock:
                 st.inflight.discard(lk)
+                st.fg.discard(lk)
                 ev = st.events.pop(lk, None)
                 st.arrived.append(lk)
             if ev is not None:
@@ -10861,9 +12724,20 @@ def _rut_live_setup():
             pass
 
     def translate(lang, keys, hints, force):
+        res = translate_core(lang, keys, hints, force)
+        if st.n_tab and n_mode():
+            try:
+                res = n_fix(lang, keys, hints, force, res)
+            except Exception as e:
+                err_once("names", e)
+        return res
+
+    def translate_core(lang, keys, hints, force, aux=False):
+        if u"~" in lang:
+            return translate_g(lang, keys, hints, force)
         if st.server and time.time() >= st.server_down_until:
             try:
-                return via_server(lang, keys, hints, force)
+                return via_server(lang, keys, hints, force, aux)
             except Exception as e:
                 st.server_down_until = time.time() + 30
                 err_once("server", e)
@@ -10970,8 +12844,8 @@ def _rut_live_setup():
             return ENT.get(g, m.group(0))
         return re.sub(u"&(#[xX][0-9a-fA-F]+|#\\d+|[A-Za-z]+);", rep, t)
 
-    def via_server(lang, keys, hints, force):
-        body = json.dumps({"t": keys, "lang": lang, "force": False, "redo": bool(force), "h": hints})
+    def via_server(lang, keys, hints, force, aux=False):
+        body = json.dumps({"t": keys, "lang": lang, "force": False, "redo": bool(force), "h": hints, "aux": aux})
         if not isinstance(body, T_BYTES):
             body = body.encode("utf-8")
         d = json.loads(u(http(st.server, body, {"Content-Type": "application/json"}, timeout=300)))
@@ -10985,25 +12859,15 @@ def _rut_live_setup():
         return t
 
     # --- Google directly from the game ---
-    DEFAULT_EPS = [
-        ["pa", "translate-pa.googleapis.com"],
-        ["gtx", "translate.googleapis.com"], ["gtx", "translate.google.com"], ["gtx", "clients5.google.com"],
-        ["gtx", "translate.google.com.ua"], ["gtx", "translate.google.de"],
-        ["gtxt", "translate.googleapis.com"], ["gtxt", "clients5.google.com"], ["gtxt", "translate.google.com"],
-        ["dict", "clients5.google.com"], ["dict", "translate.googleapis.com"], ["dict", "translate.google.com"],
-        ["dict", "clients1.google.com"], ["dict", "clients2.google.com"], ["dict", "clients4.google.com"],
-        ["dict", "clients6.google.com"],
-        ["gtxget", "translate.googleapis.com"], ["gtxget", "translate.google.com"],
-        ["gtxget", "clients5.google.com"],
-    ]
-
     def make_eps():
+        # the addresses are the same as in the browser (the script writes them into cfg: GOOGLE_HOSTS)
         out = []
-        for kind, host in (CFG.get("eps") or DEFAULT_EPS):
+        lim = CFG.get("epLim") or {}
+        for kind, host in (CFG.get("eps") or [["gtx", "translate.googleapis.com"]]):
             base = host if u"://" in host else u"https://" + host
+            mx, n = (lim.get(kind) or [4500 if kind in ("gtx", "pa") else 1500, 60 if kind == "gtx" else 25])[:2]
             out.append({"kind": kind, "base": base, "host": host, "until": 0.0, "ok": None, "ever": False,
-                        "why": None, "max": 4500 if kind in ("gtx", "pa") else 1500,
-                        "n": 100 if kind == "pa" else (60 if kind == "gtx" else 25)})
+                        "why": None, "max": mx, "n": n})
         return out
 
     st.eps = make_eps()
@@ -11085,6 +12949,9 @@ def _rut_live_setup():
             return "timeout"
         if isinstance(e, (ValueError, KeyError, IndexError, TypeError)):
             return "bad"
+        if ("gaierror" in s or "getaddrinfo" in s or "name or service not known" in s or "no address associated" in s
+                or "nodename nor servname" in s or "name resolution" in s):
+            return "dns"  # the address of Google is not found: no internet (or no permission for it on Android)
         return "net"
 
     def ep_fail(ep, e):
@@ -11263,10 +13130,9 @@ def _rut_live_setup():
     NONLAT_RUN = re.compile(u"[^\\W\\d_A-Za-z\u00c0-\u024f]+", re.U)  # letters of other scripts (Cyrillic...)
     SENT_SPLIT = re.compile(u"(?<=[.!?\u2026])(\\s+)(?=\\S)", re.U)
 
-    TITLE_SMALL = frozenset(u"the and for nor but yet with from into onto upon over off out per via von van der des "
-                            u"del los las".split())
-    INTERJ = frozenset(u"hmm huh ugh ahh ohh uhh umm shh ooh aah argh heh hah haha hehe ouch wow eek gah pfft tsk "
-                       u"psst whoa yay yikes hmph mhm ahem phew meh aww eww".split())
+    WORDS = CFG.get("words") or {}  # the same lists as in the script and the browser
+    TITLE_SMALL = frozenset(WORDS.get("small") or ())
+    INTERJ = frozenset(WORDS.get("interj") or ())
     INTERJ_RE = re.compile(u"(.)\\1\\1")  # "ahhh", "mmm", "nooo": Google often leaves such words as they are
 
     def plain_run(ws):
@@ -11482,30 +13348,65 @@ def _rut_live_setup():
         is_say = st.cur_what is not None and isinstance(s, STR_TS) and s == st.cur_what
         if is_say:
             st.cur_what = None
+        gsid = None
+        if g_can(st.lang):
+            try:
+                if is_say:
+                    gsid, gdisp = g_char(st.cur_char)
+                elif isinstance(s, STR_TS) and st.cur_char is None:
+                    gsid = gdisp = scr_speaker(u(s))  # dialogue drawn by the game's own screen
+                if gsid is not None and gsid != G_NARR and g_on(st.lang):
+                    g_state(gsid, gdisp, False)  # remembers the shown name (and guesses the gender in "auto")
+            except Exception as e:
+                err_once("gender who", e)
+                gsid = None
         try:
             v = dict_value(s)
         except Exception:
             v = None
+        if v is not None and g_on(st.lang):
+            # a line translated again (Refresh, another gender chosen) keeps the speaker it was shown with
+            w = (gsid, st.g_last) if gsid is not None else st.say_who.get(u(s))
+            if w is not None and g_lang(u(s), st.lang, w[0], w[1], gsid is not None and not predicting()) is not None:
+                vd, v = v, None  # the game's ready translation knows no gender: shown until the gendered one comes
+            else:
+                vd = None
+        else:
+            vd = None
         if v is not None:
             rv = orig_sub(v, scope, force, translate)
             note_out(rv[0])
             note_src(u(s), u"dict")
             if is_say:
                 remember("dict", st.lang, u(s), None, None)
+                ahead()  # lines further on may be missing from the ready translation
             return rv
         rv = orig_sub(s, scope, force, translate)
         try:
-            r = live_text(rv[0], wait=is_say and not skipping(), kind="say" if is_say else None)
+            fb = None
+            if gsid is not None:
+                g_note(u(rv[0]), gsid)
+                if vd is not None:
+                    fb = u(orig_sub(vd, scope, force, translate)[0])
+            r = live_text(rv[0], wait=is_say and not skipping(), kind="say" if is_say else None, fb=fb,
+                          gask=gsid is not None and not predicting())
+            if gsid is not None and not predicting() and g_on(st.lang):
+                g_after(gsid)
             if is_say:
+                bump("say")
                 ahead()
             if r is not None:
                 if is_say:
+                    bump("say_ok")
                     note_rev(r, rv[0])
                 return (r, rv[1])
             if is_say:
                 full = u(rv[0])
                 short = strip_pauses(full) if st.pause_fix else full
-                if short != full and short.strip() and wanted(full, st.lang) and mark(full) is not None:
+                late = wanted(full, st.lang) and mark(full) is not None
+                if late:
+                    bump("say_late")
+                if short != full and short.strip() and late:
                     note_pauses(full, short)
                     for f in say_forms(short):
                         note_say_untr(f)
@@ -11524,6 +13425,8 @@ def _rut_live_setup():
     orig_set = getattr(orig_set, "_rut_orig", None) or orig_set
 
     def set_text(self, text, scope=None, substitute=False, update=True):
+        if threading.current_thread() is MAIN:
+            st.tseq += 1  # the order of texts on a screen: a name right before a line is its speaker
         if (INP is not None and isinstance(self, INP)) or getattr(self, "tokenized", False) or not active():
             if substitute is False and getattr(self, "_rut_src", None) is not None and not st.off:
                 self._rut_src = None
@@ -11532,6 +13435,7 @@ def _rut_live_setup():
             self._rut_seen = True  # went through translation (see per_interact below)
         except Exception:
             pass
+        st.cnt["text"] = st.cnt.get("text", 0) + 1
         prev = st.cur_text
         st.cur_text = self
         try:
@@ -11545,15 +13449,29 @@ def _rut_live_setup():
                     if isinstance(i, STR_TS):
                         r = None
                         try:
+                            sp = fb = None
+                            if st.cur_char is None and g_can(st.lang):
+                                sp = scr_speaker(u(i))  # dialogue drawn by the game's own screen
+                                if sp is not None:
+                                    if sp != G_NARR and g_on(st.lang):
+                                        g_state(sp, sp, False)
+                                    g_note(u(i), sp)
                             r = dict_value(i)
+                            if r is not None and g_on(st.lang):
+                                w = (sp, st.g_last) if sp is not None else st.say_who.get(u(i))
+                                if w is not None and g_lang(u(i), st.lang, w[0], w[1],
+                                                            sp is not None and not predicting()) is not None:
+                                    fb, r = r, None  # the ready translation knows no gender: shown until the gendered one
                             if r is not None:
                                 note_out(r)
                                 note_src(u(i), u"dict")
                             elif i in st.say_untr and not st.refreshing:
-                                live_text(i, apply=False)
+                                live_text(i, apply=False, literal=True)
                                 held = True
                             else:
-                                r = live_text(i)
+                                r = live_text(i, literal=True, fb=fb, gask=sp is not None and not predicting())
+                            if sp is not None and not predicting() and g_on(st.lang):
+                                g_after(sp)
                         except Exception as e:
                             err_once("set_text", e)
                         if r is not None:
@@ -11566,6 +13484,9 @@ def _rut_live_setup():
                     pass
                 if changed:
                     text = new
+                    bump("text_tr")
+                if held:
+                    bump("text_held")
             return orig_set(self, text, scope, substitute, update)
         finally:
             st.cur_text = prev
@@ -11586,6 +13507,7 @@ def _rut_live_setup():
                 # a line of dialogue already on the screen keeps its length (end) and its pauses {w}: a
                 # translation of another length would be cut off (or break on a cut tag "{b") - such a
                 # line stays as it is, the next one is translated
+                bump("text_late")
                 if dlg_ok(self, self.text[0] if getattr(self, "text", None) else None):
                     self.set_text(self.text_parameter, None, getattr(self, "substitute", None), True)
                 else:
@@ -11616,6 +13538,7 @@ def _rut_live_setup():
         except Exception as e:
             err_once("char name", e)
         st.char_depth += 1
+        bump("char")
         try:
             return orig_call(self, *args, **kwargs)
         finally:
@@ -11628,6 +13551,7 @@ def _rut_live_setup():
 
     def menu(items, *args, **kwargs):
         try:
+            bump("menu")
             if active() and not skipping() and not st.web:
                 want, lang = [], st.lang
                 for it in items:
@@ -11648,7 +13572,7 @@ def _rut_live_setup():
     menu._rut_orig = orig_menu
     E.menu = menu
 
-    def final_of(s, is_menu=False):
+    def final_of(s, is_menu=False, dict_too=False):
         if not isinstance(s, STR_TS):
             return None
         f = getattr(C, "say_menu_text_filter", None)
@@ -11661,7 +13585,7 @@ def _rut_live_setup():
                     s = s % tq
                 except Exception:
                     pass
-        if dict_value(s) is not None:
+        if not dict_too and dict_value(s) is not None:
             return None
         return u(orig_sub(s, None, False, True)[0])
 
@@ -11688,7 +13612,7 @@ def _rut_live_setup():
                 cn = type(n).__name__
                 if cn in ("Say", "TranslateSay"):
                     if getattr(n, "language", None) is None and getattr(n, "who", None) != "extend":
-                        prefetch(getattr(n, "what", None), lang)
+                        prefetch(getattr(n, "what", None), lang, False, getattr(n, "who", None))
                         lines += 1
                 elif cn == "Menu":
                     for it in getattr(n, "items", None) or ():
@@ -11724,16 +13648,26 @@ def _rut_live_setup():
         except Exception as e:
             err_once("ahead", e)
 
-    def prefetch(s, lang, is_menu=False):
+    def prefetch(s, lang, is_menu=False, who=False):
+        sid = None
+        if who is not False and g_mode() != u"off" and g_on(lang):
+            try:
+                sid = g_who(who)
+            except Exception:
+                sid = None
         try:
-            f = final_of(s, is_menu)
+            f = final_of(s, is_menu, sid is not None)
         except Exception:
             return
         if not f or f in st.out or not wanted(f, lang):
             return
         info = mark(f)
-        if info is not None:
-            lookup(info, lang, True, 0)
+        if info is None:
+            return
+        gl = g_lang(f, lang, sid, st.g_last) if sid is not None else None
+        if gl is None and sid is not None and dict_value(s) is not None:
+            return  # the game's ready translation is enough
+        lookup(info, gl or lang, True, 0)
 
     # ------------------------------------------------------------------
     # Fonts: many games ship fonts without Cyrillic - then the translated text would be invisible.
@@ -11963,12 +13897,33 @@ def _rut_live_setup():
                 st.save_due = st.save_now = False
                 st.last_save = now
                 save_user()
+            if st.busy_toast:
+                if st.toast and (st.fg or st.rq or st.refresh_all) and now < st.toast_until + 15:
+                    st.toast_until = max(st.toast_until, now + 0.15)
+                else:
+                    st.busy_toast = False
             if st.toast and now >= st.toast_until:  # the message in the corner goes away by itself
                 st.toast = u""
                 try:
                     E.restart_interaction()
                 except Exception:
                     pass
+            if st.report_due and now >= st.report_due:
+                auto_report(st.report_why)
+            if now >= st.n_next and n_mode() and st.lang != u"off" and not st.off:
+                st.n_next = now + 3
+                try:
+                    n_refresh(st.lang)
+                except Exception as e:
+                    err_once("names", e)
+            if (st.g_ask is not None and not st.panel_open and g_mode() == u"ask" and not skipping()
+                    and not blocked() and not console_up() and in_game()):
+                open_panel()
+                st.panel = "gask"
+            if now >= st.samp_next:
+                st.samp_next = now + st.samp_iv
+                if diag_on() and not skipping() and not error_screen():
+                    diag_sample()
         except Exception as e:
             err_once("periodic", e)
 
@@ -12154,9 +14109,13 @@ def _rut_live_setup():
         st.panel_open = True
         if not st.on_top and not E.get_screen("rut_live_panel"):
             E.show_screen("rut_live_panel")
+        if not st.server and not st.probed and st.lang != u"off":
+            start_probe()  # everything on the screen was translated before: the state of Google is still unknown
         restart()
 
     def close_panel():
+        if st.panel == "gask":
+            g_dismiss()  # closed without an answer: not asked again in this game session
         st.edit = None
         st.panel_open = False
         try:
@@ -12193,6 +14152,10 @@ def _rut_live_setup():
         st.toast_until = time.time() + 2.5
 
     def set_lang(code):
+        if st.lang != u"off" and not st.off and code not in (st.lang, u"off"):
+            st.lang_prev, st.lang_prev_until = st.lang, time.time() + 30
+        else:
+            st.lang_prev = None
         st.lang = code
         st.prefs["lang"] = code
         if code != u"off":
@@ -12202,8 +14165,12 @@ def _rut_live_setup():
         st.off = False
         st.page = 0
         st.panel = "main"
+        st.dg_cache, st.untr_prev = {}, set()
         prefetch_names(code)
         refresh_everything()
+        st.ahead_from = None
+        if code != u"off":
+            ahead()  # the next lines of the scene - in the new language at once, not after the next click
 
     def show_translation():
         if st.lang == u"off" or st.off:
@@ -12224,7 +14191,8 @@ def _rut_live_setup():
         retry()
         st.msg = u""
         st.toast = ui_t("retry_toast", u"Refreshing...")
-        st.toast_until = time.time() + 2.5
+        st.toast_until = time.time() + 0.6  # at least a moment; longer only while the screen really waits
+        st.busy_toast = True
 
     def screen_items():
         # translated phrases that are on the screen now (the text widgets remember their phrase)
@@ -12481,27 +14449,39 @@ def _rut_live_setup():
     def status_lines(full):
         out = []
         now = time.time()
+        dns = False
         if st.web:
             out.append(ui_t("st_web", u"Live translation is not available in the web version"))
             return out
-        if full:
-            if st.server and now >= st.server_down_until:
+        if st.server and now >= st.server_down_until:
+            if full:
                 t = ui_t("st_server", u"Via the script window")
                 if st.server_eps:
                     t += u" \u00b7 Google: %s / %s" % (st.server_eps[0], st.server_eps[1])
                 out.append(t)
-            else:
-                if st.server:
-                    out.append(ui_t("st_server_down", u"Script window does not answer - using Google directly"))
-                ok = sum(1 for e in st.eps if e["ok"] and e["until"] <= now)
-                if st.probing and not ok:
+        else:
+            # Google: on "More..." always; on the first page - only when no address answers
+            if st.server and full:
+                out.append(ui_t("st_server_down", u"Script window does not answer - using Google directly"))
+            ok = sum(1 for e in st.eps if e["ok"] and e["until"] <= now)
+            bad = [e for e in st.eps if e["ok"] is False]
+            dns = not ok and bad and all(e["why"] == "dns" for e in bad)
+            if full or (not ok and bad and not st.probing):
+                if dns and st.no_inet:
+                    out.append(ui_t("st_no_inet", u"This APK has no permission to use the internet: Android does not let "
+                                                  u"the game reach Google. Install the translation again with the "
+                                                  u"script v0.23 or newer (it adds the permission) and rebuild the APK"))
+                elif dns:
+                    out.append(ui_t("st_dns", u"Google addresses are not found: no internet "
+                                              u"(or a VPN / DNS / ad blocker stops it)"))
+                elif st.probing and not ok:
                     out.append(ui_t("st_probing", u"Checking Google servers..."))
-                elif st.probed or ok:
+                elif st.probed or ok or bad:
                     out.append(ui_t("st_eps", u"Google: %d of %d servers answer") % (ok, len(st.eps)))
-        n = len(st.q) + len(st.inflight)
+        n = (len(st.q) + len(st.inflight)) if full else len(st.fg)
         if n:
             out.append(ui_t("st_pending", u"Waiting for translation: %d") % n)
-        if now < st.down_until:
+        if now < st.down_until and not dns:  # "no internet" already says it
             out.append(ui_t("st_down", u"No connection to the translator - will retry in a minute"))
         if st.bad_lang:
             out.append(ui_t("st_badlang", u"Google does not know language %s") % st.bad_lang)
@@ -12527,6 +14507,12 @@ def _rut_live_setup():
     def lbl(text, f=0.8, color="#ffffff"):
         ui.text(u"{#rut}" + text.replace(u"{", u"{{"), substitute=False,
                 **fkw(size=sz(f), color=color, outlines=outl(transp() >= 35)))
+
+    def sec(text, f=0.68):
+        # the name of a part of a page: a gap above it, bold
+        ui.null(height=px(0.35))
+        ui.text(u"{#rut}" + text.replace(u"{", u"{{"), substitute=False, bold=True,
+                **fkw(size=sz(f), color="#ffffff", outlines=outl(transp() >= 35)))
 
     def btn(text, fn, f=0.8, sel=False, w=None, center=False):
         t = transp() / 100.0
@@ -12680,8 +14666,8 @@ def _rut_live_setup():
         say(ui_t("edit_saved", u"Saved"))
 
     def post_manual(lang, key, value, remove):
-        if not st.server or time.time() < st.server_down_until:
-            return
+        if not st.server or time.time() < st.server_down_until or u"~" in lang:
+            return  # a fix of a gendered line ("ru~fm") stays in this game's rut_live.json
 
         def run():
             try:
@@ -12778,7 +14764,11 @@ def _rut_live_setup():
             btn(ui_t("reload", u"Reload the scene"), act(reload_scene))
             lbl(ui_t("reload_hint", u"Black screen, the game does not go on: saves and loads at once"), 0.55,
                 "#8f98b8")
-        btn(ui_t("tools", u"Ren'Py tools..."), act(go, "tools"))
+        if not st.web:
+            btn(ui_t("g_btn", u"Characters: gender and names..."), act(go, "gender"))
+            btn(ui_t("report_open", u"Report for the author of the script"), act(save_report))
+        if tool_ok("renderer") or tool_ok("access") or tool_ok("console"):
+            btn(ui_t("tools", u"Ren'Py tools..."), act(go, "tools"))
         for line in status_lines(True):
             lbl(line, 0.6, "#c8cfe8")
         if PC:
@@ -12882,8 +14872,121 @@ def _rut_live_setup():
             foot.append((ui_t("google_back", u"Google translation"), act(save_edit, True), False, 3))
         return foot + [(ui_t("cancel", u"Cancel"), act(go, "fix"), False, 2)]
 
+    G_NAMES = {u"m": ("g_male", u"a guy"), u"f": ("g_female", u"a girl"), u"p": ("g_me", u"it is me"),
+               u"x": ("g_unknown", u"do not know")}
+
+    def n_set(v):
+        st.prefs["nmode"] = v
+        st.save_now = True
+        st.n_checked = set()
+        st.n_next = 0.0
+        if v == u"on" and st.lang != u"off":
+            n_refresh(st.lang)
+        refresh_everything()
+        restart()
+
+    def view_gender(Wi):
+        lbl(ui_t("g_title", u"Characters: gender and names"), 0.8, "#c8cfe8")
+        sec(ui_t("g_sec", u"Gender of the one who speaks"))
+        lbl(ui_t("g_hint", u"Google does not know who speaks, and a girl says \"I was tired\" as a man would. "
+                           u"The script can tell Google who speaks."), 0.52, "#8f98b8")
+        m = g_mode()
+        row([(ui_t("g_off", u"Do not use"), act(g_set_mode, u"off"), m == u"off", 1),
+             (ui_t("g_ask_mode", u"Ask me"), act(g_set_mode, u"ask"), m == u"ask", 1),
+             (ui_t("g_auto", u"By the name"), act(g_set_mode, u"auto"), m == u"auto", 1)], Wi, 0.64)
+        lbl(ui_t("g_h_" + m, {u"off": u"Translated as before, without the gender.",
+                               u"ask": u"At the first line of a new character with I / you a question comes up: "
+                                       u"a girl, a guy or you.",
+                               u"auto": u"The gender is guessed by the name: Claire, Mom - a girl; Bob, Mr. Smith - "
+                                        u"a guy; an unknown name is not used."}[m]), 0.52, "#8f98b8")
+        if m != u"off" and not g_on(st.lang):
+            lbl(ui_t("g_nolang", u"Not needed for this language (or the game is not in English)"), 0.56, "#ffd27a")
+        pg = st.prefs.get("pg")
+        lbl(ui_t("g_player", u"The main character (you):"), 0.62, "#c8cfe8")
+        row([(ui_t("g_male", u"a guy"), act(g_set_player, u"m"), pg == u"m", 1),
+             (ui_t("g_female", u"a girl"), act(g_set_player, u"f"), pg == u"f", 1),
+             (ui_t("g_unset", u"not set"), act(g_set_player, u""), pg not in (u"m", u"f"), 1)], Wi, 0.64)
+        if m != u"off":
+            n = len(g_items())
+            if n:
+                btn(ui_t("g_list", u"Characters of this game (%d)...") % n, act(open_gchars), 0.62)
+            else:
+                lbl(ui_t("g_none", u"Who speaks is not seen yet: the names come with the first lines."), 0.52,
+                    "#8f98b8")
+        nm = st.prefs.get("nmode") == u"on"
+        sec(ui_t("n_sec", u"Names of characters inside lines"))
+        lbl(ui_t("n_hint", u"Google sometimes takes a name for a word: \"Violet, come here\" becomes \"Purple, come "
+                           u"here\". To fix it, such a line is translated again with the name kept."), 0.52, "#8f98b8")
+        row([(ui_t("n_off", u"Do not fix"), act(n_set, u"off"), not nm, 1),
+             (ui_t("n_on", u"Fix"), act(n_set, u"on"), nm, 1)], Wi, 0.64)
+        return [(u"\u2039 " + ui_t("back", u"Back"), act(go, "more"), False, 1),
+                (u"\u2715 " + ui_t("close", u"Close"), act(close_panel), False, 1)]
+
+    def open_gchars():
+        st.page = 0
+        go("gchars")
+
+    def g_items():
+        gc = st.prefs.get("gchars") or {}
+        return sorted(((k, e) for k, e in gc.items() if isinstance(e, list) and len(e) >= 3),
+                      key=lambda kv: (kv[1][1] or kv[0]).lower())
+
+    def view_gchars(Wi):
+        lbl(ui_t("gl_title", u"Characters of this game"), 0.8, "#c8cfe8")
+        lbl(ui_t("gl_hint", u"Tap a name to change it: a girl - a guy - it is me - do not know"), 0.55, "#8f98b8")
+        items = g_items()
+        nm = st.prefs.get("nmode") == u"on"
+        per = 6
+        total = max(1, (len(items) + per - 1) // per)
+        st.page = max(0, min(total - 1, st.page))
+        ntr = dict((t[0], t[1]) for t in st.n_tab.get(st.lang, ())) if nm else {}
+        for sid, e in items[st.page * per:(st.page + 1) * per]:
+            k, d = G_NAMES.get(e[0], G_NAMES[u"x"])
+            t = ui_t(k, d) + (u" (" + ui_t("g_autot", u"by the name") + u")" if e[2] == u"a" else u"")
+            nmx = e[1] or sid.replace(u"\u0001d", u"")
+            tok = n_tokens(sid)
+            if tok and tok[0] in ntr:
+                nmx = u"%s \u2192 %s" % (nmx, ntr[tok[0]])
+            btn(u"%s \u2014 %s" % (short(nmx, 34), t), act(g_cycle, sid), 0.62)
+        if total > 1:
+            row([(u"\u25c0", act(page, -1, total), False, 1),
+                 (u"%d / %d" % (st.page + 1, total), noop, False, 1),
+                 (u"\u25b6", act(page, 1, total), False, 1)], Wi)
+        return [(u"\u2039 " + ui_t("back", u"Back"), act(go, "gender"), False, 1),
+                (u"\u2715 " + ui_t("close", u"Close"), act(close_panel), False, 1)]
+
+    def view_gask(Wi):
+        a = st.g_ask
+        if not a:
+            st.panel = "main"
+            return view_main(Wi)
+        sid, disp = a[0], a[1]
+        if len(a) > 2 and a[2]:
+            lbl(u"\u00ab" + short(re.sub(u"\\{[^{}]*\\}", u"", a[2]).strip(), 110) + u"\u00bb", 0.6, "#c8cfe8")
+        if sid == u"\u0001p":
+            lbl(ui_t("g_q_player", u"Who are you in this game (the main character)?"), 0.85)
+            row([(ui_t("g_male", u"a guy"), act(g_answer, sid, u"m"), False, 1),
+                 (ui_t("g_female", u"a girl"), act(g_answer, sid, u"f"), False, 1),
+                 (ui_t("g_skip", u"does not matter"), act(g_answer, sid, u"x"), False, 1)], Wi)
+        else:
+            lbl(ui_t("g_q_char", u"Who is it:") + u" " + short(disp, 30) + u"?", 0.85)
+            row([(ui_t("g_female", u"a girl"), act(g_answer, sid, u"f"), False, 1),
+                 (ui_t("g_male", u"a guy"), act(g_answer, sid, u"m"), False, 1)], Wi)
+            row([(ui_t("g_me", u"it is me"), act(g_answer, sid, u"p"), False, 1),
+                 (ui_t("g_skip", u"does not matter"), act(g_answer, sid, u"x"), False, 1)], Wi, 0.7)
+        if sid == u"\u0001p":
+            lbl(ui_t("g_q_hint_p", u"So that the translation says \"you are ready\" to you and \"I was tired\" for you "
+                                   u"the right way. Change later: More... - Characters: gender and names"), 0.55,
+                "#8f98b8")
+        else:
+            lbl(ui_t("g_q_hint", u"So that the translation says \"I was tired\" the way she or he would. "
+                                 u"Change later: More... - Characters: gender and names"), 0.55, "#8f98b8")
+        return [(ui_t("g_auto_btn", u"Do not ask: by the name"), act(g_set_mode, u"auto"), False, 1),
+                (u"\u2715 " + ui_t("close", u"Close"), act(close_panel), False, 1)]
+
     VIEWS = {"main": view_main, "more": view_more, "tools": view_tools, "langs": view_langs,
-             "code": view_code, "fix": view_fix, "edit": view_edit}
+             "code": view_code, "fix": view_fix, "edit": view_edit, "gender": view_gender, "gask": view_gask,
+             "gchars": view_gchars}
 
     def build_panel():
         if st.on_top and not st.panel_open:
@@ -12891,7 +14994,7 @@ def _rut_live_setup():
         p = st.panel if st.panel in VIEWS else "main"
         if p == "edit" and not st.edit:
             p = st.panel = "fix"
-        big = p in ("langs", "code", "fix", "edit")
+        big = p in ("langs", "code", "fix", "edit", "gender", "gask", "gchars")
         sw, sh = C.screen_width, C.screen_height
         ui.keymap(game_menu=act(close_panel), K_ESCAPE=act(close_panel))
         # a tap outside the panel closes it; a tap on the panel itself (between its buttons) does nothing
@@ -13037,14 +15140,731 @@ def _rut_live_setup():
             return
         off = st.off or st.lang == u"off"
         label = st.src.upper() if off else st.lang.upper()
-        if st.q or st.inflight:
-            label += u" \u2026"
+        if st.fg:
+            label += u" \u2026"  # text on the screen waits for its translation (not the lines ahead)
         if toast:
             label = toast
         items = [(label, act(open_panel), True, False)]
         if not off and not st.web:
             items.append((u"\u27f3", act(retry_corner), False, trouble()))  # "Refresh" right on the game screen
         corner_bar(items)
+
+    # ------------------------------------------------------------------
+    # The report (rut_report.txt): what the module sees in this game. It is sent to the author of the script
+    # instead of the whole game folder. Written by the button in "Report, Ren'Py tools..." and by itself when
+    # something breaks (an error in the module, Ren'Py's error screen).
+    # ------------------------------------------------------------------
+
+    REPORT = "rut_report.txt"
+
+    def scrub(t):
+        # folders of the player (with the user's name) are not written into the report
+        try:
+            t = txt(t)
+            subs = []
+            for attr, name in (("gamedir", u"<game>"), ("basedir", u"<base>"), ("renpy_base", u"<renpy>"),
+                               ("savedir", u"<saves>"), ("logdir", u"<log>")):
+                p = getattr(C, attr, None)
+                if isinstance(p, STR_TS) and len(p) > 3:
+                    subs.append((u(p), name))
+            try:
+                h = os.path.expanduser("~")
+                if isinstance(h, STR_TS) and len(h) > 3:
+                    subs.append((u(h), u"~"))
+            except Exception:
+                pass
+            subs.sort(key=lambda x: -len(x[0]))
+            for p, name in subs:
+                for v in set((p, p.replace(u"\\", u"/"), p.replace(u"/", u"\\"), p.replace(u"\\", u"\\\\"))):
+                    t = t.replace(v, name)
+            return t
+        except Exception:
+            return u"?"
+
+    def short_path(p):
+        try:
+            parts = [x for x in txt(p).replace(u"\\", u"/").split(u"/") if x]
+            return (u".../" if len(parts) > 2 else u"") + u"/".join(parts[-2:])
+        except Exception:
+            return u"?"
+
+    def style_name(d):
+        try:
+            s = d.style
+            for _i in range(8):
+                n = getattr(s, "name", None)
+                if isinstance(n, (tuple, list)):
+                    n = n[0] if n else None
+                if n:
+                    return txt(n)
+                s = getattr(s, "parent", None)
+                if isinstance(s, (tuple, list)):
+                    return txt(s[0]) if s else u""
+                if s is None:
+                    break
+        except Exception:
+            pass
+        return u""
+
+    def diag_scan(ctx=None, limit=6000):
+        # every text object that is shown: [(text object, layer, what is shown there, screen, id in the screen)]
+        # and what is shown: [(layer, tag, screen)]
+        out, shown = [], []
+        try:
+            sl = (ctx or R.game.context()).scene_lists
+            layers = [l for l in (getattr(C, "layers", None) or []) if l in sl.layers]
+            layers += [l for l in list(sl.layers.keys()) if l not in layers]
+        except Exception as e:
+            err_once("report scan", e)
+            return out, shown
+        n = 0
+        for layer in layers:
+            for sle in list(sl.layers.get(layer, ())):
+                tag = getattr(sle, "tag", None) or getattr(sle, "name", None)
+                if isinstance(tag, (tuple, list)):
+                    tag = u" ".join(txt(x) for x in tag)
+                tag = txt(tag) if tag is not None else u""
+                stack = [(getattr(sle, "displayable", None), None, None, 0)]
+                seen, top = set(), None
+                while stack:
+                    d, scr, ids, depth = stack.pop()
+                    if d is None or id(d) in seen:
+                        continue
+                    seen.add(id(d))
+                    n += 1
+                    if n > limit:
+                        return out, shown
+                    sn = getattr(d, "screen_name", None)
+                    if sn is not None:
+                        if isinstance(sn, (tuple, list)):
+                            sn = sn[0] if sn else None
+                        if isinstance(sn, STR_TS):
+                            scr = u(sn)
+                            if top is None:
+                                top = scr
+                            try:
+                                ids = dict((id(v), txt(k)) for k, v in (getattr(d, "widgets", None) or {}).items())
+                            except Exception:
+                                ids = None
+                    if scr is not None and scr.startswith(u"rut_live"):
+                        continue
+                    if isinstance(d, TX):
+                        out.append((d, txt(layer), tag, scr, ids.get(id(d)) if ids else None))
+                    if depth < 80:
+                        try:
+                            kids = d.visit()
+                        except Exception:
+                            kids = None
+                        for k in kids or ():
+                            stack.append((k, scr, ids, depth + 1))
+                if top is None or not top.startswith(u"rut_live"):
+                    shown.append((txt(layer), tag, top))
+        return out, shown
+
+    def diag_strings(d):
+        out = []
+        try:
+            for s in (getattr(d, "text", None) or ()):
+                if isinstance(s, STR_TS):
+                    s = u(s)
+                    if s.strip() and u"{#rut}" not in s:
+                        out.append(s)
+        except Exception:
+            pass
+        return out
+
+    def diag_status(s, lang):
+        # "tr" - shown translated; "orig" - shown in the game's own language; None - nothing to translate
+        if s in st.out:
+            return u"tr"
+        tgt = lang_script(lang)
+        if tgt != u"lat" and tgt != SRC_SCRIPT and has_script(s, tgt):
+            return u"tr"
+        return u"orig" if src_words(TAG_RE.sub(u" ", s)) else None
+
+    def diag_why(d, s, lang):
+        # why this text is shown in the game's own language: (short code, explanation)
+        def hms(t):
+            try:
+                return txt(time.strftime("%H:%M:%S", time.localtime(t)))
+            except Exception:
+                return u"?"
+        try:
+            if d is not None and INP is not None and isinstance(d, INP):
+                return u"input", u"text typed by the player"
+            if d is not None and getattr(d, "tokenized", False):
+                return u"tokens", u"given to Ren'Py as ready-made tokens, not as a string"
+            nm = s in names()
+            if nm and not st.name_tr:
+                return u"name", u"a character's name: names are not translated (switched off)"
+            pre = u"a character's name; " if nm else u""
+            if not wanted(s, lang):
+                return u"skip", u"not for translation: [what] / [who], the text of an error, a name"
+            info = mark(s)
+            if info is None:
+                return u"skip", (u"longer than 5000 characters" if len(s) > 5000
+                                 else u"no words of the game's language")
+            r, key = lookup(info, lang, False)
+            if d is not None and not getattr(d, "_rut_seen", False):
+                t = (u"this text object did not go through the module (made before the game started or in "
+                     u"the background)")
+                if getattr(d, "_uses_scope", True):
+                    t += u"; it has [variables] of its own, so it can not be made again"
+                t += u"; its translation is known" if (r is not None and r != s) else u"; it was not asked"
+                return u"unseen", pre + t
+            if r is not None and r != s:
+                if s in st.say_untr or (d is not None and getattr(d, "end", None) is not None):
+                    return u"held", u"dialogue shown before its translation came: it changes with the next line"
+                return u"stale", pre + u"its translation is known, but this text object was not drawn again"
+            if r is not None:
+                return (u"name" if nm else u"same"), pre + (
+                    u"the translator gives it back unchanged"
+                    + (u" (asked alone too)" if key in st.same_ok.get(lang, ()) else u""))
+            if key is None:
+                return u"parts", pre + u"translated piece by piece (between tags): some pieces are not ready"
+            lk = (lang, key)
+            if lk in st.inflight or lk in st.q:
+                return u"wait", pre + u"asked, no answer yet"
+            f = st.fail.get(lk)
+            if f:
+                return u"fail", pre + u"the translator did not answer (at %s)" % hms(f)
+            return u"notasked", pre + (u"was not asked" + (u": the translator was marked as not answering till %s"
+                                                           % hms(st.down_until) if time.time() < st.down_until
+                                                           else u""))
+        except Exception as e:
+            return u"error", u"the check failed: " + safe_repr(e)
+
+    def diag_where(d, layer, tag, scr, wid):
+        bits = []
+        if scr:
+            bits.append(u"screen " + scr + (u" #" + wid if wid else u""))
+        elif tag:
+            bits.append(u"shown as \"" + short(tag, 40) + u"\"")
+        bits.append(u"layer " + layer)
+        try:
+            cls = type(d)
+            if cls is not TX:
+                bits.append(u"class " + txt(getattr(cls, "__module__", u"?")) + u"." + txt(cls.__name__))
+        except Exception:
+            pass
+        sn = style_name(d)
+        if sn:
+            bits.append(u"style " + sn)
+        return u", ".join(bits)
+
+    def diag_on():
+        if st.web or st.off or st.lang == u"off" or not CFG.get("diag", True):
+            return False
+        pl = lang_pref()
+        return pl is None or txt(pl).lower() in (u"english", u"en", u"eng")
+
+    def diag_sample():
+        # text that is on the screen in the original twice in a row (about 5 s apart) is remembered for the
+        # report. A game with very many objects on the screen is looked at less often.
+        t0 = time.time()
+        lang, cur, cache = st.lang, set(), st.dg_cache
+        if len(cache) > 20000:
+            cache.clear()
+        texts, _shown = diag_scan(None, 3000)
+        for d, layer, tag, scr, wid in texts:
+            for s in diag_strings(d):
+                v = cache.get(s)
+                if v is None or v == u"orig":  # a translated text stays translated; an original one may change
+                    v = cache[s] = diag_status(s, lang) or u"-"
+                if v != u"orig":
+                    continue
+                cur.add(s)
+                if s not in st.untr_prev:
+                    continue
+                rec = st.untr.get(s)
+                if rec is None:
+                    if len(st.untr) >= 300:
+                        continue
+                    code, why = diag_why(d, s, lang)
+                    rec = st.untr[s] = [0, t0, t0, code, why, diag_where(d, layer, tag, scr, wid), lang]
+                rec[0] += 1
+                rec[2] = t0
+        st.untr_prev = cur
+        dt = time.time() - t0
+        st.samp_ms = [dt * 1000, max(st.samp_ms[1], dt * 1000), st.samp_ms[2] + 1]
+        if dt > 0.008:
+            st.samp_iv = min(60.0, st.samp_iv * 2)
+        elif dt < 0.003 and st.samp_iv > 5.0:
+            st.samp_iv = max(5.0, st.samp_iv / 2)
+        st.samp_next = time.time() + st.samp_iv
+
+    def hook_lines():
+        out = []
+
+        def one(name, mine, cur, installed=True):
+            if not installed:
+                out.append(name + u": not installed")
+            elif cur is mine:
+                out.append(name + u": ok")
+            else:
+                out.append(name + u": REPLACED by %s.%s" % (txt(getattr(cur, "__module__", u"?")),
+                                                           txt(getattr(cur, "__name__", u"?"))))
+        one(u"substitute", substitute, getattr(SUB, "substitute", None))
+        one(u"set_text", set_text, TX.__dict__.get("set_text"))
+        one(u"per_interact", per_interact, TX.__dict__.get("per_interact"), orig_pi is not None)
+        one(u"character", char_call, AC.__dict__.get("__call__"))
+        one(u"menu", menu, getattr(E, "menu", None))
+        one(u"get_font", get_font, getattr(FONT_MOD, "get_font", None),
+            orig_font is not None and bool(CFG.get("font_fix", True)))
+        out.append(u"buttons: " + (u"own layer on top" if st.on_top else u"old way (overlay_screens)"))
+        out.append(u"error screen: " + (u"ok" if st.hooks.get("error") else u"not installed"))
+        return out
+
+    def recent_traceback():
+        # traceback.txt that Ren'Py wrote (in this session or a few days before: the game may have closed)
+        dirs = []
+        for attr in ("logdir", "basedir", "gamedir"):
+            p = getattr(C, attr, None)
+            if isinstance(p, STR_TS) and p and p not in dirs:
+                dirs.append(p)
+        for dname in dirs:
+            try:
+                fn = os.path.join(dname, "traceback.txt")
+                if os.path.isfile(fn) and os.path.getmtime(fn) >= time.time() - 7 * 86400:
+                    with open(fn, "rb") as f:
+                        return os.path.getmtime(fn), u(f.read(40000)).lstrip(u"\ufeff")
+            except Exception:
+                pass
+        return None
+
+    def report_text(why, keep=False):
+        # keep: the button was pressed - what is on the screen now stays in the later reports of this session too
+        L = []
+        w = L.append
+        now = time.time()
+        lang = st.lang
+        off = st.off or lang == u"off"
+
+        def stamp(t, date=False):
+            try:
+                return txt(time.strftime("%Y-%m-%d %H:%M:%S" if date else "%H:%M:%S", time.localtime(t)))
+            except Exception:
+                return u"?"
+
+        def part(title, fn):
+            w(u"")
+            w(u"== " + title + u" ==")
+            try:
+                fn()
+            except Exception as e:
+                w(u"  (this part failed: " + safe_repr(e) + u")")
+
+        def yn(v):
+            return u"yes" if v else u"no"
+
+        def p_module():
+            built = DATA.get("built")
+            w(u"script: %s, the module was put into the game %s" % (
+                txt(DATA.get("prog") or u"?"), stamp(built, True) if isinstance(built, (int, float)) else u"?"))
+            w(u"language: %s (of the device: %s, given to the script: %s, chosen last: %s); original: %s; "
+              u"shown now: %s" % (lang, st.sys_lang, txt(DATA.get("lang")), txt(st.prefs.get("last")), st.src,
+                                  u"ORIGINAL (translation is off)" if off else u"translation"))
+            pl = lang_pref()
+            if pl is not None and txt(pl).lower() not in (u"english", u"en", u"eng"):
+                w(u"!! the game's own language is set to \"%s\": the module does nothing while it is chosen"
+                  % txt(pl))
+            if st.server:
+                w(u"way: the script window %s (%s)" % (
+                    st.server, u"answers" if now >= st.server_down_until else u"DOES NOT ANSWER: " + txt(st.server_why)))
+            else:
+                w(u"way: Google directly from the game")
+            w(u"ready translations: dictionary %d, put in by the script %d, learned on this device %d, fixed by "
+              u"hand %d, stay as they are %d, half-translated (to ask again) %d" % (
+                  len(st.dicts.get(lang) or ()), len((DATA.get("live") or {}).get(lang) or ()),
+                  len(st.user.get(lang) or ()), len(st.manual.get(lang) or ()),
+                  len(st.same_ok.get(lang) or ()), len(st.reask.get(lang) or ())))
+            w(u"hooks: " + u"; ".join(hook_lines()))
+            w(u"options: wait %.1f s; names %s; pauses fix %s; font fix %s; tools %s" % (
+                st.wait, yn(st.name_tr), yn(st.pause_fix), yn(CFG.get("font_fix", True)), yn(CFG.get("tools", True))))
+            try:
+                w(u"settings: " + txt(json.dumps(st.prefs, sort_keys=True)))
+            except Exception:
+                pass
+
+        def p_game():
+            w(u"game: %s %s" % (txt(getattr(C, "name", u"") or u"?"), txt(getattr(C, "version", u"") or u"")))
+            ver = getattr(R, "version_only", None) or getattr(R, "version", u"?")
+            plat = [k for k in ("windows", "linux", "macintosh", "android", "ios", "emscripten") if getattr(R, k, False)]
+            vs = []
+            for v in ("pc", "touch", "small", "medium", "large", "phone", "tablet", "tv", "web"):
+                try:
+                    if E.variant(v):
+                        vs.append(v)
+                except Exception:
+                    pass
+            joi = False
+            try:
+                blob = u" ".join(txt(x) for x in (sys.executable, getattr(C, "renpy_base", u""),
+                                                  os.environ.get("ANDROID_ARGUMENT", u""),
+                                                  os.environ.get("ANDROID_PRIVATE", u""),
+                                                  os.environ.get("ANDROID_APP_PATH", u"")))
+                joi = u"joiplay" in blob.lower()
+            except Exception:
+                pass
+            w(u"Ren'Py %s; Python %s; system: %s (%s)%s; variants: %s" % (
+                txt(ver), txt(sys.version.split()[0]), u" ".join(plat) or u"?", txt(sys.platform),
+                u"; JoiPlay" if joi else u"", u" ".join(vs) or u"?"))
+            if getattr(st, "no_inet", False):
+                w(u"APK WITHOUT android.permission.INTERNET: Android does not let the game go online")
+            phys, rinfo = u"?", u"?"
+            try:
+                phys = u"%dx%d" % tuple(int(x) for x in E.get_physical_size())
+            except Exception:
+                pass
+            try:
+                ri = E.get_renderer_info() or {}
+                rinfo = u", ".join(u"%s=%s" % (txt(k), txt(ri[k])) for k in sorted(ri) if k in (
+                    "renderer", "resizable", "additive", "models", "max_texture_size"))
+            except Exception:
+                pass
+            w(u"picture: %sx%s, window %s; renderer: %s" % (txt(C.screen_width), txt(C.screen_height), phys, rinfo))
+            known = u"?"
+            try:
+                known = u", ".join(sorted(txt(x) for x in E.known_languages())) or u"none"
+            except Exception:
+                pass
+            w(u"the game's own translations: %s; chosen in the game: %s" % (known, txt(lang_pref())))
+
+            def fname(f):
+                if f is None:
+                    return u"no"
+                return u"%s.%s" % (txt(getattr(f, "__module__", u"?")), txt(getattr(f, "__name__", type(f).__name__)))
+            scr_n = u"?"
+            try:
+                scr_n = u"%d" % len(set(k[0] if isinstance(k, tuple) else k for k in R.display.screen.screens.keys()))
+            except Exception:
+                pass
+            has = []
+            for nm in ("say", "nvl", "choice", "quick_menu", "navigation", "game_menu", "history", "bubble"):
+                try:
+                    if E.has_screen(nm):
+                        has.append(nm)
+                except Exception:
+                    pass
+            w(u"screens: %s in all; of the usual ones: %s; gui: %s; developer mode: %s; rollback: %s" % (
+                scr_n, u" ".join(has) or u"none", yn(hasattr(R.store, "gui")), txt(getattr(C, "developer", u"?")),
+                yn(getattr(C, "rollback_enabled", True))))
+            gui = getattr(R.store, "gui", None)
+            if gui is not None:
+                vals = []
+                for k in ("text_size", "name_text_size", "interface_text_size", "button_height", "button_text_size",
+                          "choice_button_height", "textbox_height", "dialogue_width", "text_font"):
+                    v = getattr(gui, k, None)
+                    if v is not None:
+                        vals.append(u"%s=%s" % (k, short(txt(v), 40)))
+                w(u"gui: " + (u", ".join(vals) or u"-"))
+            w(u"layers: %s; overlay screens: %s" % (
+                u" ".join(txt(x) for x in (getattr(C, "layers", None) or ())),
+                u" ".join(txt(x) for x in (getattr(C, "overlay_screens", None) or ())) or u"none"))
+            w(u"text filters of the game: say_menu_text_filter %s; replace_text %s; custom text tags %d" % (
+                fname(getattr(C, "say_menu_text_filter", None)), fname(getattr(C, "replace_text", None)),
+                len(getattr(C, "custom_text_tags", None) or ()) + len(getattr(C, "self_closing_custom_text_tags", None) or ())))
+            bad = sorted(set(txt(k[0]) for k, ok in list(st.font_ok.items()) if not ok))
+            frm = getattr(C, "font_replacement_map", None)
+            w(u"fonts: DejaVuSans %s; fonts without the letters of the language (replaced): %s; replacements "
+              u"in the game: %d" % (yn(st.font), u", ".join(bad) or u"none", len(frm) if isinstance(frm, dict) else 0))
+            w(u"folders: game %s; saves %s; log %s" % (short_path(getattr(C, "basedir", u"")),
+                                                       short_path(getattr(C, "savedir", u"")),
+                                                       short_path(getattr(C, "logdir", u""))))
+
+        def p_translator():
+            for ep in st.eps:
+                if ep["ok"] is None:
+                    s = u"not tried yet"
+                elif ep["ok"] and ep["until"] <= now:
+                    s = u"ok"
+                else:
+                    s = u"FAILS (%s), next try in %d s" % (txt(ep["why"]), max(0, int(ep["until"] - now)))
+                w(u"  %s %s: %s" % (txt(ep["kind"]), txt(ep["host"]), s))
+            w(u"certificates: " + (u"of the system", u"certifi", u"NOT CHECKED (the device has none)")[st.ssl_mode % 3])
+            c = st.cnt.get
+            n, tsum, tmax = st.tr_time
+            w(u"requests: %d (%.2f s on average, the longest %.2f s); phrases: %d translated, %d without an "
+              u"answer" % (n, (tsum / n) if n else 0.0, tmax, c("tr_ok", 0), c("tr_fail", 0)))
+            w(u"now: %d wait, %d are being translated; failures in a row: %d; marked as not answering: %s; "
+              u"language unknown to Google: %s" % (len(st.q), len(st.inflight), st.fails_row,
+                                                   yn(now < st.down_until), txt(st.bad_lang)))
+            w(u"dialogue: %d lines, %d translated at once, %d shown before their translation came; waited "
+              u"%.1f s in all" % (c("say", 0), c("say_ok", 0), c("say_late", 0), c("wait_ms", 0) / 1000.0))
+            w(u"text objects: %d went through the module, %d were changed, %d held (dialogue), %d first met "
+              u"when shown; lines of characters: %d; menus: %d" % (
+                  c("text", 0), c("text_tr", 0), c("text_held", 0), c("text_late", 0), c("char", 0), c("menu", 0)))
+
+        def p_errors():
+            if not st.err_order:
+                w(u"none")
+                return
+            for name in list(st.err_order):
+                n, t1, rep, tb, _t2 = st.errs[name]
+                w(u"[%s] %s x%d: %s" % (stamp(t1), txt(name), n, short(rep, 300)))
+                if tb and not txt(name).startswith(QUIET_ERRS[:5]):
+                    for line in tb.strip().split(u"\n")[-18:]:
+                        w(u"    " + line.rstrip())
+            if st.cnt.get("more_errors"):
+                w(u"... and %d more kinds" % st.cnt["more_errors"])
+
+        def p_rperr():
+            e = st.rp_err
+            if e is None:
+                tb = recent_traceback()
+                if tb is None:
+                    w(u"none in this session, no traceback.txt of the last days")
+                    return
+                nm = txt(getattr(C, "name", u"") or u"")
+                w(u"none in this session; traceback.txt written %s %s%s:" % (
+                    u"in this session at" if tb[0] >= st.t0 - 2 else u"BEFORE this run of the game, at",
+                    stamp(tb[0], True), (u" (MAY BE OF ANOTHER GAME: no \"%s\" in it)" % nm)
+                    if nm and nm not in tb[1] else u""))
+                for line in tb[1].split(u"\n")[:150]:
+                    w(u"  " + line.rstrip())
+                return
+            w(u"at %s" % stamp(e[0]))
+            for line in e[1].split(u"\n")[:80]:
+                w(u"  " + line.rstrip())
+            if e[2]:
+                w(u"  -- full --")
+                for line in e[2].split(u"\n")[:160]:
+                    w(u"  " + line.rstrip())
+
+        def p_screen():
+            SL = []
+            try:
+                p_screen_to(SL.append)
+            finally:
+                L.extend(SL)
+                if keep and SL:
+                    st.snaps.append([now, SL])
+                    del st.snaps[:-5]
+
+        def p_snaps():
+            old = [x for x in st.snaps if x[0] != now]
+            if not old:
+                w(u"none")
+            for t, lines in old:
+                w(u"-- at %s --" % stamp(t))
+                L.extend(lines)
+
+        def p_screen_to(w):
+            try:
+                fl = E.get_filename_line()
+                w(u"the game is at: %s, line %s" % (txt(fl[0]), txt(fl[1])))
+            except Exception:
+                pass
+            ctxs = list(getattr(R.game, "contexts", None) or [R.game.context()])
+            w(u"in the game: %s; main menu: %s; skipping: %s; Ren'Py's error screen or console: %s" % (
+                yn(in_game()), yn(getattr(R.store, "main_menu", False)), yn(skipping()), yn(error_screen())))
+            if off:
+                w(u"translation is off: everything is shown in the original, texts are only counted")
+            for i, ctx in enumerate(ctxs):
+                texts, shown = diag_scan(ctx, 8000)
+                scrs = sorted(set(x[2] for x in shown if x[2]))
+                imgs = [x[1] for x in shown if not x[2] and x[1]]
+                w(u"-- %d of %d%s: screens: %s; pictures: %s" % (
+                    i + 1, len(ctxs), u" (what is under the menu)" if i < len(ctxs) - 1 else u"",
+                    u" ".join(scrs) or u"none", u", ".join(short(x, 30) for x in imgs[:14]) or u"none"))
+                n_tr = n_orig = n_none = 0
+                lines, seen, classes = [], set(), set()
+                for d, layer, tag, scr, wid in texts:
+                    if type(d) is not TX:
+                        classes.add(txt(getattr(type(d), "__module__", u"?")) + u"." + txt(type(d).__name__))
+                    for s in diag_strings(d):
+                        if off:
+                            n_none += 1
+                            continue
+                        v = diag_status(s, lang)
+                        if v is None:
+                            n_none += 1
+                        elif v == u"tr":
+                            n_tr += 1
+                            src = getattr(d, "_rut_s", None)
+                            if (isinstance(src, tuple) and len(src) == 2 and isinstance(src[0], STR_TS)
+                                    and half_done(TAG_RE.sub(u" ", u(src[0])), TAG_RE.sub(u" ", s), lang)
+                                    and (u"half", s) not in seen):
+                                seen.add((u"half", s))
+                                lines.append(u"  [half] \"%s\"" % short(s, 200))
+                                lines.append(u"         from: \"%s\"" % short(src[0], 200))
+                                lines.append(u"         where: " + diag_where(d, layer, tag, scr, wid))
+                        else:
+                            n_orig += 1
+                            wh = diag_where(d, layer, tag, scr, wid)
+                            if (s, wh) in seen or len(lines) > 400:
+                                continue
+                            seen.add((s, wh))
+                            code, why_ = diag_why(d, s, lang)
+                            lines.append(u"  [%s] \"%s\"" % (code, short(s, 200)))
+                            lines.append(u"         why: " + why_)
+                            lines.append(u"         where: " + wh)
+                w(u"   text objects: %d; pieces of text: %d translated, %d in the original, %d without words" % (
+                    len(texts), n_tr, n_orig, n_none))
+                if classes:
+                    w(u"   text classes of the game: " + u", ".join(sorted(classes)[:12]))
+                for x in lines:
+                    w(x)
+
+        def p_recent():
+            if not st.recent:
+                w(u"none yet")
+                return
+            for x in list(st.recent):
+                src, l = x["src"], x["lang"]
+                if x["kind"] == "dict":
+                    w(u"  [dictionary] %d characters" % len(src))
+                    continue
+                info = x.get("info") or mark(src)
+                r = lookup(info, l, False)[0] if info is not None else None
+                if r is not None and r != src:
+                    if half_done(TAG_RE.sub(u" ", src), TAG_RE.sub(u" ", r), l):
+                        w(u"  [half] \"%s\"" % short(r, 200))
+                        w(u"         from: \"%s\"" % short(src, 200))
+                    else:
+                        w(u"  [ok] %s, %d characters" % (txt(x["kind"]), len(src)))
+                else:
+                    code, why_ = diag_why(None, src, l)
+                    w(u"  [%s] \"%s\"" % (code, short(src, 200)))
+                    w(u"         why: " + why_)
+
+        def p_untr():
+            if not CFG.get("diag", True):
+                w(u"not watched (switched off)")
+                return
+            if not st.untr:
+                w(u"nothing noticed (the screen is looked at every %d s while translation is on: %d times, the "
+                  u"longest %.1f ms)" % (int(st.samp_iv), st.samp_ms[2], st.samp_ms[1]))
+                return
+            order = [u"unseen", u"stale", u"held", u"notasked", u"fail", u"wait", u"parts", u"error", u"tokens",
+                     u"same", u"name", u"skip", u"input"]
+            items = sorted(st.untr.items(), key=lambda kv: (order.index(kv[1][3]) if kv[1][3] in order else 99,
+                                                             -kv[1][2]))
+            w(u"looked at the screen every %d s (%d times, the longest %.1f ms); seen at least twice in a row:" % (
+                int(st.samp_iv), st.samp_ms[2], st.samp_ms[1]))
+            for s, rec in items[:200]:
+                n, t1, _t2, code, why_, where, l = rec
+                later = u""
+                try:
+                    info = mark(s)
+                    r = lookup(info, l, False)[0] if info is not None else None
+                    if r is not None and r != s:
+                        later = u"; translated later"
+                except Exception:
+                    pass
+                w(u"  [%s] x%d from %s \"%s\"" % (code, n, stamp(t1), short(s, 200)))
+                w(u"         why: " + why_ + later)
+                w(u"         where: " + where)
+            if len(items) > 200:
+                w(u"  ... and %d more" % (len(items) - 200))
+
+        def p_log():
+            for t, line in list(LOGBUF):
+                w(u"  %s %s" % (stamp(t), short(line, 300)))
+
+        w(u"RUT REPORT (%s): send this file to the author of the script instead of the game folder" % REPORT)
+        w(u"written: %s; the game has been running for %d min; reason: %s" % (
+            stamp(now, True), int((now - st.t0) / 60), why))
+        w(u"Text of the game is quoted here only where it was left untranslated. Folders are shortened.")
+        part(u"MODULE", p_module)
+        part(u"GAME AND ENGINE", p_game)
+        part(u"TRANSLATOR", p_translator)
+        part(u"ERRORS OF THE MODULE", p_errors)
+        part(u"ERROR SCREEN OF REN'PY", p_rperr)
+        part(u"ON THE SCREEN NOW", p_screen)
+        part(u"ON THE SCREEN WHEN THE BUTTON WAS PRESSED EARLIER", p_snaps)
+        part(u"LAST LINES OF DIALOGUE", p_recent)
+        part(u"LEFT IN THE ORIGINAL DURING THIS SESSION", p_untr)
+        part(u"LOG OF THE MODULE", p_log)
+        return scrub(u"\n".join(L)) + u"\n"
+
+    def report_paths():
+        # the save folder and the game folder (where it can be written: on a phone, JoiPlay keeps games in
+        # shared storage, an APK can not be written)
+        out = []
+        for attr in ("savedir", "basedir"):
+            d = getattr(C, attr, None)
+            if isinstance(d, STR_TS) and d:
+                p = os.path.join(d, REPORT)
+                if p not in out:
+                    out.append(p)
+        return out
+
+    def write_report(why, keep=False):
+        # -> the files written (none: no folder to write to)
+        done = []
+        if st.web:
+            return done
+        try:
+            data = (u"\ufeff" + report_text(why, keep)).encode("utf-8")
+        except Exception as e:
+            err_once("report", e)
+            return done
+        for p in report_paths():
+            try:
+                d = os.path.dirname(p)
+                if d and not os.path.isdir(d):
+                    os.makedirs(d)
+                if not st.report_n and os.path.isfile(p):
+                    # the report of the last run of the game (not sent yet?) is kept once
+                    old = p[:-4] + "_old.txt"
+                    try:
+                        if os.path.isfile(old):
+                            os.remove(old)
+                        os.rename(p, old)
+                    except Exception:
+                        pass
+                with open(p, "wb") as f:
+                    f.write(data)
+                done.append(p)
+            except Exception as e:
+                err_once("report file", e)
+        st.report_t = time.time()
+        st.report_n += 1
+        return done
+
+    def save_report():
+        done = write_report(u"the button \"Save a report\"", True)
+        if not done:
+            return say(ui_t("report_fail", u"Could not write the report file"))
+        say(ui_t("report_saved", u"Report saved - send this file instead of the game folder:") + u" " +
+            u"\n".join(done))
+
+    def auto_report(why):
+        # by itself: an error in the module, Ren'Py's error screen. Not more often than once in 20 s.
+        if time.time() - st.report_t < 20:
+            st.report_due = st.report_t + 20
+            return
+        st.report_due = 0.0
+        if write_report(why):
+            log("report written:", why)
+
+    try:
+        RE = R.error
+        orig_rex = getattr(RE.report_exception, "_rut_orig", None) or RE.report_exception
+
+        def report_exception(*args, **kwargs):
+            # an error in the game: Ren'Py writes traceback.txt and shows its error screen (or closes the game).
+            # The text of the error goes into the report at once.
+            rv = orig_rex(*args, **kwargs)
+            try:
+                short_t = full_t = u""
+                if isinstance(rv, tuple) and len(rv) >= 2:
+                    short_t, full_t = txt(rv[0] or u""), txt(rv[1] or u"")
+                if not short_t:
+                    import traceback
+                    short_t = u(traceback.format_exc())
+                st.rp_err = [time.time(), short_t[:6000], full_t[:12000]]
+                st.report_t = 0.0
+                auto_report(u"an error in the game (Ren'Py)")
+            except Exception:
+                pass
+            return rv
+        report_exception._rut_orig = orig_rex
+        RE.report_exception = report_exception
+        st.hooks["error"] = True
+    except Exception as e:
+        log("error hook:", e)
 
     # ------------------------------------------------------------------
     # Start
@@ -13130,13 +15950,33 @@ def _rut_live_setup():
     if isinstance(qc, list):
         qc.append(lambda: save_user(sync=True))
 
+        def quit_report():
+            try:
+                if st.report_due:
+                    st.report_t = 0.0
+                    auto_report(st.report_why)
+            except Exception:
+                pass
+        qc.append(quit_report)
+
     st.api = {"open": open_panel, "close": close_panel, "go": go, "set_lang": set_lang, "toggle": toggle,
               "export": export, "start_edit": start_edit, "save_edit": save_edit, "redo": redo, "retry": retry,
               "corner": corner, "hide_in_game": hide_in_game, "show_translation": show_translation,
               "tool_renderer": tool_renderer, "tool_console": tool_console, "tool_access": tool_access,
               "console_exit": console_exit, "open_fix": open_fix, "retry_corner": retry_corner,
-              "fix_items": fix_items}
+              "fix_items": fix_items, "save_report": save_report, "write_report": write_report,
+              "report_text": report_text, "diag_scan": diag_scan, "diag_why": diag_why, "mark": mark,
+              "lookup": lookup}
     st.dbg = dict((k, v) for k, v in locals().items() if callable(v))  # for tests
+    st.no_inet = False
+    if getattr(R, "android", False) and not st.web:
+        try:  # an APK built without android.permission.INTERNET: every address is "not found"
+            cp = getattr(E, "check_permission", None)
+            if cp is not None and not cp("android.permission.INTERNET"):
+                st.no_inet = True
+                log("this APK has no INTERNET permission: Android does not let the game go online")
+        except Exception as e:
+            err_once("permission", e)
     R._rut_live = st
     log("live translation ready:", st.lang, "server" if st.server else "direct", "top" if st.on_top else "")
 
@@ -13148,44 +15988,6 @@ del _rut_live_setup
 # Ren'Py: перевод на лету (-l / -c) — модуль в игре сам переводит то, что появляется на экране
 # ---------------------------------------------------------------------------
 
-RPY_LIVE_UI = {
-    "title": "Перевод на лету", "orig_mark": "оригинал", "is_off": "выключен",
-    "toast_off": "Показан оригинал", "toast_on": "Перевод включён",
-    "retry_short": "Обновить", "retry_done": "Пробую перевести снова всё, что не перевелось",
-    "retry_toast": "Обновляю…", "redo_short": "Перевести заново", "fix_short": "Исправить фразу",
-    "orig_first": "Сейчас показан оригинал — сначала выберите язык",
-    "show_orig": "Показать оригинал", "show_tr": "Показать перевод", "more": "Ещё…", "close": "Закрыть",
-    "back": "Назад", "more_title": "Перевод на лету: ещё",
-    "redo_started": "Перевожу заново то, что на экране, и последние реплики (фраз: %d)",
-    "export": "Сохранить переводы в файл",
-    "no_savedir": "У игры нет папки сохранений — сохранить некуда", "saved_to": "Сохранено:",
-    "corner": "Кнопка в углу:", "c_tr": "справа вверху", "c_tl": "слева вверху", "c_bl": "слева внизу",
-    "c_br": "справа внизу",
-    "btn_shown": "Кнопка во время игры: видна", "btn_hidden": "Кнопка во время игры: скрыта",
-    "hidden_hint": "Во время игры кнопки не будет. В главном меню и в меню игры (настройки, сохранение) "
-                   "она есть всегда — там её можно вернуть.",
-    "tools": "Инструменты Ren'Py…", "tools_title": "Инструменты Ren'Py",
-    "tool_renderer": "Рендерер: GL, ANGLE, GLES…", "tool_access": "Доступность: шрифт, размер текста",
-    "tool_console": "Консоль Ren'Py", "console_hint": "Закрыть консоль — кнопка «✕ Закрыть консоль» в углу",
-    "console_exit": "Закрыть консоль", "no_tools": "В этой версии Ren'Py недоступно",
-    "keys": "Alt+T — оригинал/перевод, Alt+L — эта панель",
-    "st_web": "В веб-версии игры перевод на лету недоступен", "st_server": "Через окно скрипта",
-    "st_server_down": "Окно скрипта не отвечает — перевожу напрямую через Google",
-    "st_probing": "Проверяю серверы Google…", "st_eps": "Google: %d из %d серверов отвечают",
-    "st_pending": "Ждут перевода: %d", "st_down": "Нет связи с переводчиком — повторю через минуту",
-    "st_badlang": "Google не знает язык «%s»", "edit_tags": "Оставьте все {теги} и [переменные] как были",
-    "edit_marks": "Оставьте все метки ‹n› (их можно переставлять)", "edit_saved": "Исправление сохранено",
-    "bad_code": "Не понял код языка (примеры: hy, ka, he)", "choose_lang": "Язык перевода", "choose_lang_btn": "Выбрать язык перевода…",
-    "own_code": "Свой код языка…", "code_hint": "Код или название языка, например: hy, ka, he",
-    "ok": "OK", "fix_title": "Какую фразу исправить? (с экрана и последние реплики)",
-    "fix_none": "На экране нет текста для перевода",
-    "fix_one": "Исправить перевод", "original_txt": "Оригинал:", "translation_txt": "Перевод:",
-    "marks_hint": "‹n› — ссылки, выделение и числа: оставьте все метки", "save": "Сохранить",
-    "google_back": "Вернуть перевод Google", "cancel": "Отмена",
-    "transp": "Прозрачность фона панели", "reload": "Перезагрузить сцену",
-    "reload_hint": "Чёрный экран или игра не идёт дальше: сохранит и сразу загрузит игру",
-    "reload_fail": "Здесь перезагрузить нельзя: сохраните и загрузите игру вручную",
-}
 # Значок «глобус» для кнопки в углу (PNG 64×64, белый с прозрачностью), base64
 RPY_LIVE_ICON = (
     "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAILElEQVR42u1bW4iVVRT+/vOfM07j6MyYTl4S0dQRkR56kCRKCLqA"
@@ -13218,7 +16020,7 @@ RPY_LIVE_ICON = (
     "xqo9LhelvQvgGdy/ALlWHXQ0UDM7PXCbWafbyvx9qvr+DOAd+C9ILMHwCxIR3d5MFyRq/opM/ZJU/Zpc/aJk/aps/bJ0LV+Xr/k/"
     "TNT/MlP/01T9b3P1P04+rBi95v46+78oNX88/jeDWP+aAr72sAAAAABJRU5ErkJggg=="
 )
-RPY_LIVE_FAV = ["ru", "uk", "be", "pl", "cs", "de", "fr", "es", "it", "pt", "tr", "kk", "zh-CN", "ja", "ko"]
+RPY_LIVE_FAV = LIVE_FAV
 
 
 # Названия языков по-английски — для панели игры, когда она не на русском (своё название языка не всегда
@@ -13273,6 +16075,23 @@ def rpy_live_loader():
             "except Exception as _rut_e:  # translation did not start - the game runs as is\n"
             "    import sys as _rut_s\n"
             "    _rut_s.stderr.write(\"[rut] live translation failed: %r\\n\" % (_rut_e,))\n"
+            "    try:  # and a short report for the author of the script (rut_report.txt in the save folder)\n"
+            "        import os as _rut_o, traceback as _rut_t, renpy as _rut_r\n"
+            "        _rut_d = _rut_r.config.savedir\n"
+            "        if not _rut_o.path.isdir(_rut_d):\n"
+            "            _rut_o.makedirs(_rut_d)\n"
+            "        _rut_x = _rut_t.format_exc()\n"
+            "        if isinstance(_rut_x, bytes):\n"
+            "            _rut_x = _rut_x.decode(\"utf-8\", \"replace\")\n"
+            "        _rut_x = (u\"RUT REPORT (rut_report.txt): the translation module did not start\\nRen'Py %s, "
+            "Python %s, %s\\n\\n%s\\n\" % (getattr(_rut_r, \"version_only\", \"?\"), _rut_s.version.split()[0], "
+            "_rut_s.platform, _rut_x)).encode(\"utf-8\", \"replace\")\n"
+            "        with open(_rut_o.path.join(_rut_d, \"rut_report.txt\"), \"wb\") as _rut_h:\n"
+            "            _rut_h.write(_rut_x)\n"
+            "        del _rut_o, _rut_t, _rut_r, _rut_d, _rut_x, _rut_h\n"
+            "    except Exception:\n"
+            "        pass\n"
+            "    del _rut_s\n"
             "del _rut_f\n")
 
 
@@ -13289,7 +16108,7 @@ def rpy_live_rpy(lang):
     b = code.rindex("'''")
     head, body, tail = code[:a], code[a:b], code[b:]  # строки модуля (внутри r'''...''') не сдвигаем
     ind = lambda t: "\n".join(("    " + x) if x.strip() else x for x in t.split("\n"))  # noqa: E731
-    return (f"# sugarcube_translate: перевод на лету (по умолчанию «{lang}»): текст переводится, когда появляется\n"
+    return (f"# RUT: перевод на лету (по умолчанию «{lang}»): текст переводится, когда появляется\n"
             f"# на экране. Кнопка с глобусом в углу (или Alt+L) — язык и настройки, Alt+T — оригинал/перевод.\n"
             f"# Убрать: запустите скрипт с --remove (или удалите {RUT_RPY}.rpy, {RUT_RPY}.rpyc и {RUT_JSON}).\n"
             "init 999 python:\n" + ind(head) + body + tail.split("\n", 1)[0] + "\n"
@@ -13411,6 +16230,73 @@ def rpy_launch(g, input_path):
     return None
 
 
+def apk_root(path):
+    """Папка распакованного APK (apktool d), внутри которой лежит игра, или None."""
+    p = os.path.abspath(path.rstrip("/\\") or path)
+    if not os.path.isdir(p):
+        p = os.path.dirname(p)
+    for _ in range(10):
+        if os.path.isfile(os.path.join(p, "AndroidManifest.xml")) and (
+                os.path.isdir(os.path.join(p, "assets")) or os.path.isfile(os.path.join(p, "apktool.yml"))
+                or os.path.isfile(os.path.join(p, "apktool.json"))):
+            return p
+        up = os.path.dirname(p)
+        if up == p:
+            break
+        p = up
+    return None
+
+
+def apk_net_report(path):
+    """Игра из APK: в AndroidManifest.xml должно быть разрешение на интернет (без него Android не пускает игру
+    в сеть — переводу на лету все адреса Google «не находятся»). Нет — добавляем и пишем, что сделали."""
+    root = apk_root(path)
+    if root is None:
+        return None
+    net = apk_internet(root)
+    if net:
+        print("APK: в AndroidManifest.xml не было разрешения на интернет — добавил "
+              "(<uses-permission android:name=\"android.permission.INTERNET\"/>).\n"
+              "  Без него Android не пускает игру в сеть, и перевод на лету не может достучаться до Google.\n"
+              "  APK после этого соберите и подпишите заново (apktool b + uber-apk-signer).", file=sys.stderr)
+    elif net is False:
+        print("APK: разрешение на интернет в AndroidManifest.xml есть.", file=sys.stderr)
+    else:
+        print("APK: не смог проверить AndroidManifest.xml — файла нет или он не текстовый (APK распакован "
+              "с -r?).\n  Если перевод на лету в игре пишет, что адреса Google не находятся: распакуйте APK "
+              "заново\n  (apktool d, без -r) и запустите скрипт ещё раз — он добавит разрешение на интернет.",
+              file=sys.stderr)
+    return net
+
+
+def apk_internet(root):
+    """Распакованный APK: разрешение на интернет. Игры, которым сеть не нужна, собирают без него — тогда Android
+    не пускает игру в сеть, и для перевода на лету все адреса Google «не находятся».
+    True — добавили, False — уже было, None — не вышло (нет файла или он не текстовый: apktool d -r)."""
+    p = os.path.join(root, "AndroidManifest.xml")
+    try:
+        with open(p, "rb") as f:
+            raw = f.read()
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.lstrip("\ufeff \t\r\n").startswith("<"):
+        return None
+    if re.search(r"""android\.permission\.INTERNET["']""", text):
+        return False
+    m = re.search(r"<manifest\b[^>]*>", text)
+    if not m:
+        return None
+    nl = "\r\n" if "\r\n" in text else "\n"
+    text = text[:m.end()] + nl + '    <uses-permission android:name="android.permission.INTERNET"/>' + text[m.end():]
+    try:
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+    except OSError:
+        return None
+    return True
+
+
 def run_renpy_live(args, g, engine, key, glossary):
     """Ren'Py: перевод на лету. -l — модуль в игре сам ходит в Google; -c — через это окно (быстрее,
     переводы копятся в кэше и при выходе встраиваются в игру); -i — добавить переводы, сохранённые в игре."""
@@ -13457,8 +16343,9 @@ def run_renpy_live(args, g, engine, key, glossary):
                 manual[l] = m
             if ra:
                 reask[l] = ra
-        payload = {"v": 2, "mode": "live", "src": args.src, "lang": lang or "auto",
-                   "cfg": {"server": server, "wait": args.live_wait}, "ui": {"ru": RPY_LIVE_UI},
+        payload = {"v": 2, "mode": "live", "prog": PROG, "src": args.src, "lang": lang or "auto",
+                   "cfg": dict(live_shared(), server=server, wait=args.live_wait),
+                   "ui": {"ru": ui_words(0), "en": ui_words(1)},
                    "langs": rpy_live_langs(), "fav": RPY_LIVE_FAV, "icon": RPY_LIVE_ICON, "dicts": dicts, "live": live,
                    "manual": manual, "reask": reask, "dbl": DOUBLES, "built": int(time.time())}
         files = rpy_live_write(g, payload, tpl)
@@ -13468,20 +16355,17 @@ def run_renpy_live(args, g, engine, key, glossary):
               + (f" ({', '.join(l + ' ' + format(len(live.get(l, {})) + len(dicts.get(l, {})), ',') for l in langs)})"
                  if n_dict + n_live else "") + "; новое игра переводит сама и запоминает.", file=sys.stderr)
 
-    keys = ("Язык игра берёт сама — как у телефона / Windows (если это не язык оригинала); выбранный в игре\n"
-            "  запоминается." if not lang else f"Язык по умолчанию: {lang}.") + (
-            "\n  В игре: в правом нижнем углу кнопка с глобусом (на ПК ещё Alt+L) — язык,\n"
-            "  «Перевести заново», «Исправить фразу»; рядом «⟳» — обновить перевод. В «Ещё…» — место кнопки,\n"
-            "  прозрачность панели, «Перезагрузить сцену» (чёрный экран), рендерер и консоль Ren'Py.\n"
-            "  Alt+T — оригинал/перевод.")
+    def keys(console):
+        return (live_howto("кнопка «\U0001F310» в правом нижнем углу (на ПК ещё Alt+L)", args.input,
+                           ",\n  прозрачность панели, «Перезагрузить сцену» (чёрный экран), инструменты Ren'Py,\n"
+                           "  «Персонажи: пол и имена» (чтобы «I was tired» у девушки было «я устала»)", console)
+                + (f"\n  Язык по умолчанию: {lang}." if lang else ""))
     if not console:
         install("")
         print("\nГотово: перевод на лету встроен в игру. Запускайте её как обычно"
               + (" (APK соберите и подпишите заново: apktool b + uber-apk-signer)." if g["apk"] else ".")
-              + f"\n  {keys}\n"
-              "  Новый текст игра переводит через Google сама (нужен интернет) и запоминает — в папке сохранений\n"
-              "  игры, файл rut_live.json. Его же можно добавить в игру на ПК (переводы встроятся):\n"
-              f"      python {PROG_CMD} \"{args.input}\" -i rut_live.json\n"
+              + "\n" + keys(False) + "\n"
+              "  Выученное игрой лежит и в её папке сохранений (rut_live.json) — его тоже можно дать в -i.\n"
               "  Вернуть оригинал: тот же запуск с --remove.", file=sys.stderr)
         return 0
     if engine in ("free", "google"):
@@ -13497,8 +16381,8 @@ def run_renpy_live(args, g, engine, key, glossary):
     install(f"http://127.0.0.1:{port}/__rut/translate")
     started = None if args.no_browser else rpy_launch(g, args.input)
     print(("\nИгра запущена: " + started if started else "\nЗапустите игру как обычно.")
-          + f"\n  Перевод идёт через это окно (127.0.0.1:{port}): быстрее и всё копится в кэше на диске.\n"
-          f"  {keys}\n"
+          + f"\n  Перевод идёт через это окно (127.0.0.1:{port}): быстрее, всё копится в кэше на диске.\n"
+          + keys(True) + "\n"
           "  Не закрывайте это окно, пока играете. Выход — введите exit и нажмите Enter (или Ctrl+C): всё\n"
           "  переведённое встроится в игру, и дальше она будет переводить и без этого окна.", file=sys.stderr)
 
@@ -13524,6 +16408,14 @@ def rpy_builtin(lang):
     if lang.lower().split("-")[0] == "ru":
         return ru
     return {k: None for k in ru}
+
+
+def done_static(apk):
+    """Конец обычного (не на лету) перевода Ren'Py и Godot — одни и те же слова."""
+    if apk:
+        print("  Это APK: соберите и подпишите его заново (apktool b + uber-apk-signer).", file=sys.stderr)
+    print("  В игре: Alt+T — показать оригинал / перевод. Вернуть оригинал: тот же запуск с --remove.",
+          file=sys.stderr)
 
 
 def run_renpy(args, g, tr, lang):
@@ -13574,9 +16466,7 @@ def run_renpy(args, g, tr, lang):
     print(f"Готово за {(time.time() - t0) / 60:.1f} мин: переведено {len(table):,} фраз" +
           (f", не перевелось {missing:,} (лимит/сеть — запустите ещё раз, продолжит)" if missing else "") +
           (f", {broken:,} оставлены на английском (переводчик испортил теги)" if broken else ""), file=sys.stderr)
-    if g["apk"]:
-        print("  Это APK: соберите и подпишите его заново (apktool b + apksigner/uber-apk-signer).", file=sys.stderr)
-    print("  В игре: Alt+T — показать оригинал/перевод. Вернуть оригинал навсегда: --remove", file=sys.stderr)
+    done_static(g["apk"])
     return 0
 
 
@@ -14507,7 +17397,8 @@ def gd_collect(src, lang_src="en"):
     """Тексты игры: (фразы-текст, {ключ: текст исходного языка}, [(путь, свойства OptimizedTranslation)], статистика)."""
     texts, keyed, opts = [], {}, []
     st = {"files": 0, "scenes": 0, "scripts": 0, "gdc_skip": 0, "bad": [], "translations": []}
-    names = [n for n in src.names() if not n.startswith("res://" + GD_DIR + "/")]
+    names = [n for n in src.names() if not n.startswith("res://" + GD_DIR + "/")
+             and not re.match(r"res://rut_cache\.[\w-]+\.json$", n)]  # наш кэш перевода — не текст игры
     remap = {n[:-6] for n in names if n.endswith(".remap")}
     for n in names:
         low = n.lower()
@@ -14687,7 +17578,7 @@ def gd_tres_optimized(lang, props, bt, strings):
 
 
 GD_SCRIPT = '''extends Node
-## sugarcube_translate: машинный перевод ({lang}). Alt+T — показать оригинал / перевод.
+## RUT: машинный перевод ({lang}). Alt+T — показать оригинал / перевод.
 ## Убрать перевод: запустите скрипт с --remove (или удалите override.cfg и папку {dir}).
 
 const RUT_LOCALE := {lang_q}
@@ -14719,13 +17610,18 @@ func _input(event: InputEvent) -> void:
 		TranslationServer.set_locale(RUT_LOCALE if rut_on else rut_orig)
 '''
 
-GD_OVERRIDE_MARK = "; sugarcube_translate"
+GD_OVERRIDE_MARK = "; RUT machine translation"
+GD_OVERRIDE_OLD = ("; sugarcube_translate",)  # метка прежних версий скрипта — тоже наша строка
+
+
+def gd_ours(line):
+    return any(m in line for m in (GD_OVERRIDE_MARK,) + GD_OVERRIDE_OLD)
 
 
 def gd_override(old):
     """override.cfg игры (если был) + наша автозагрузка."""
     lines = (old or "").replace("\r\n", "\n").split("\n")
-    lines = [x for x in lines if GD_OVERRIDE_MARK not in x and not x.startswith(GD_AUTOLOAD + "=")]
+    lines = [x for x in lines if not gd_ours(x) and not x.startswith(GD_AUTOLOAD + "=")]
     text = "\n".join(lines).strip("\n")
     ours = f'{GD_AUTOLOAD}="*res://{GD_DIR}/rut.gd" {GD_OVERRIDE_MARK}'
     if re.search(r"^\[autoload\]\s*$", text, re.M):
@@ -14790,7 +17686,7 @@ def gd_remove(g):
         if os.path.exists(oc):
             with open(oc, encoding="utf-8") as f:
                 txt = f.read()
-            rest = "\n".join(x for x in txt.split("\n") if GD_OVERRIDE_MARK not in x).strip()
+            rest = "\n".join(x for x in txt.split("\n") if not gd_ours(x)).strip()
             if rest in ("", "[autoload]"):
                 os.remove(oc)
             else:
@@ -14801,8 +17697,8 @@ def gd_remove(g):
     if os.path.exists(oc) and not g["apk"]:
         with open(oc, encoding="utf-8", errors="replace") as f:
             txt = f.read()
-        if GD_OVERRIDE_MARK in txt:
-            rest = "\n".join(x for x in txt.split("\n") if GD_OVERRIDE_MARK not in x).strip()
+        if any(gd_ours(x) for x in txt.split("\n")):
+            rest = "\n".join(x for x in txt.split("\n") if not gd_ours(x)).strip()
             if rest in ("", "[autoload]"):
                 os.remove(oc)
             else:
@@ -14822,7 +17718,8 @@ def run_godot(args, g, tr, lang):
         src = GdPack(g["pck"] + ".rut-orig")  # переводим оригинал (наши файлы из прошлого запуска — не в счёт)
     else:
         src = gd_open(g)
-    kind = {"pck": "пак .pck", "exe": "пак внутри программы", "dir": "распакованные файлы (APK)"}[g["kind"]]
+    kind = {"pck": "пак .pck", "exe": "пак внутри программы",
+            "dir": "распакованный APK" if g["apk"] else "папка проекта"}[g["kind"]]
     ver = f"{src.major}.{src.minor}" if isinstance(src, GdPack) else "4.x"
     print(f"Godot {ver}: {kind}: {g['pck'] or g['root']}", file=sys.stderr)
     texts, keyed, opts, st = gd_collect(src, (args.src or "en").split("-")[0].lower())
@@ -14889,10 +17786,8 @@ def run_godot(args, g, tr, lang):
           (f", не перевелось {missing:,} (лимит/сеть — запустите ещё раз, продолжит)" if missing else "") +
           (f", {broken:,} оставлены как есть (переводчик испортил теги)" if broken else ""), file=sys.stderr)
     if g["kind"] != "dir":
-        print(f"  Оригинал сохранён: {g['pck']}.rut-orig  (вернуть: --remove)", file=sys.stderr)
-    if g["apk"]:
-        print("  Это APK: соберите и подпишите его заново (apktool b + apksigner/uber-apk-signer).", file=sys.stderr)
-    print("  В игре: Alt+T — показать оригинал/перевод.", file=sys.stderr)
+        print(f"  Оригинал пака сохранён рядом: {g['pck']}.rut-orig", file=sys.stderr)
+    done_static(g["apk"])
     return 0
 
 
@@ -14955,7 +17850,7 @@ def run_engine(args, kind, g, engine, key, glossary):
     if args.remove:
         if kind == "renpy":
             gone = rpy_remove(g)
-            print(f"{name}: перевод убран (удалено файлов: {len(gone)})." if gone else
+            print(f"{name}: перевод убран, оригинал восстановлен (удалено файлов: {len(gone)})." if gone else
                   f"{name}: файлов перевода в игре нет.", file=sys.stderr)
         else:
             ok = gd_remove(g)
@@ -15037,17 +17932,20 @@ def ask(prompt, default=""):
     return ans
 
 
-SETTINGS_PATH = os.path.join(os.path.expanduser("~"), ".sugarcube_translate.json")
+SETTINGS_PATH = os.path.join(os.path.expanduser("~"), ".rut_translate.json")
+SETTINGS_OLD = os.path.join(os.path.expanduser("~"), ".sugarcube_translate.json")  # до v0.24
 
 
 def settings_load():
     """Настройки скрипта между запусками (пока — последний выбранный язык)."""
-    try:
-        with open(SETTINGS_PATH, encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    for p in (SETTINGS_PATH, SETTINGS_OLD):
+        try:
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            continue
+    return {}
 
 
 def settings_save(**kw):
@@ -15131,8 +18029,8 @@ def watch_exit():
 
 def main():
     ap = argparse.ArgumentParser(
-        prog=PROG, description=HELP_INTRO.replace("sugarcube_translate.py", PROG_CMD),
-        epilog=HELP_EXAMPLES.replace("sugarcube_translate.py", PROG_CMD),
+        prog=PROG, description=HELP_INTRO.replace("RUT.py", PROG_CMD),
+        epilog=HELP_EXAMPLES.replace("RUT.py", PROG_CMD),
         formatter_class=lambda prog: argparse.RawDescriptionHelpFormatter(prog, max_help_position=30, width=100),
         add_help=False)
     g = ap.add_argument_group("Основное")
@@ -15198,7 +18096,9 @@ def main():
                    help="сколько минут подряд ждать, если переводчик блокирует (по умолчанию 60); "
                         "потом скрипт соберёт игру из готового и остановится")
     g.add_argument("-g", "--glossary", metavar="ФАЙЛ",
-                   help="JSON-файл со своими переводами, например {\"Arcology\": \"Аркология\"}")
+                   help="JSON-файл со своими переводами, например {\"Arcology\": \"Аркология\"}. Слово с большой "
+                        "буквы ({\"Violet\": \"Вайолет\"}) — ещё и имя внутри фраз: если Google понял его как слово "
+                        "(«Фиолетовая, иди сюда»), фраза переводится заново с именем из глоссария")
 
     g = ap.add_argument_group("SugarCube: тонкая настройка (обычно не нужна)")
     g.add_argument("-m", "--mode", choices=("both", "safe", "full"), default="both",
@@ -15225,13 +18125,16 @@ def main():
                         "в самой игре значение не меняется)")
     g.add_argument("--no-ui", action="store_true",
                    help="не переводить интерфейс SugarCube (Сохранения, Настройки ...)")
+    g.add_argument("--no-report", action="store_true",
+                   help="не добавлять в игру отчёт об ошибках (красная плашка и Alt+R, если игра сломалась)")
     g.add_argument("--no-js", action="store_true",
                    help="не трогать JavaScript вообще (только текст пассажей и ссылки)")
     g.add_argument("-s", "--skip", metavar="ШАБЛОН",
                    help="не переводить пассажи, чьё имя подходит под шаблон, например \"Debug|Cheat\"")
     g.add_argument("-K", "--keep", metavar="ФАЙЛ",
                    help="текстовый файл со строками, которые нельзя переводить (по одной на строку) — "
-                        "если после перевода что-то сломалось")
+                        "если после перевода что-то сломалось. Можно дать отчёт из игры (rut_report.txt, "
+                        "Alt+R): строки кода пассажей с ошибками останутся на английском")
     g.add_argument("-t", "--translate-list", metavar="ФАЙЛ",
                    help="текстовый файл со строками кода, которые нужно перевести обязательно "
                         "(по одной на строку; берите их из отчёта .skipped.tsv). Ключи-сравнения "
@@ -15250,7 +18153,7 @@ def main():
     g.add_argument("--reuse-cache", action="store_true", help=argparse.SUPPRESS)  # кэш старой версии — без вопроса
 
     if len(sys.argv) == 1:
-        print(HELP_INTRO.replace("sugarcube_translate.py", PROG_CMD).strip()
+        print(HELP_INTRO.replace("RUT.py", PROG_CMD).strip()
               + f"\n\nСправка по всем возможностям:  python {PROG_CMD} -h",
               file=sys.stderr)
         return
@@ -15293,7 +18196,7 @@ def main():
         args.dst = last_lang or "ru"
     if args.dst and not re.fullmatch(r"[a-z]{2,3}(?:-[A-Za-z]{2,4})?", args.dst):
         ap.error(f"непонятный код языка: {args.dst} (примеры: ru, uk, en, de, pt-BR)")
-    if not live_like:
+    if not live_like and not args.remove:
         print(f"Язык перевода: {args.dst}", file=sys.stderr)
     LISP["on"], LISP["lang"] = not args.no_lisp, args.dst or "ru"
     CONF["context"] = not args.no_context
@@ -15313,8 +18216,27 @@ def main():
         GENDER[k[0].upper() + k[1:]] = (m.capitalize(), f.capitalize())
         GENDER[k + "Cap"] = (m.capitalize(), f.capitalize())
     if args.keep:
-        with open(args.keep, encoding="utf-8-sig") as f:
-            KEEP.update(line.rstrip("\r\n") for line in f if line.strip())
+        kp = args.keep
+        if not os.path.exists(kp) and args.input and not os.path.isabs(kp):  # rut_report.txt рядом с игрой
+            near = os.path.join(os.path.dirname(os.path.abspath(args.input.rstrip("/\\"))), kp)
+            kp = near if os.path.exists(near) else kp
+        with open(kp, encoding="utf-8-sig") as f:
+            lines = f.read().splitlines()
+        if lines and lines[0].startswith("RUT REPORT"):  # отчёт из игры (Alt+R): пассажи с ошибками
+            for line in lines:
+                kind, _, val = line.partition("\t")
+                if kind in ("PASSAGE", "KEEP") and val:
+                    try:
+                        val = json.loads(val)
+                    except ValueError:
+                        continue
+                    if isinstance(val, str) and val:
+                        (KEEP_CODE if kind == "PASSAGE" else KEEP).add(val)
+            print(f"Отчёт {args.keep}: строки кода останутся на английском в пассажах: "
+                  + (", ".join("«" + p + "»" for p in sorted(KEEP_CODE)) or "нет (в отчёте нет пассажей с ошибками)"),
+                  file=sys.stderr)
+        else:
+            KEEP.update(line for line in lines if line.strip())
     if args.translate_list:
         with open(args.translate_list, encoding="utf-8-sig") as f:
             MUST.update(line.rstrip("\r\n").strip() for line in f if line.strip())
@@ -15338,6 +18260,8 @@ def main():
 
     if not os.path.exists(args.input):
         raise SystemExit(f"Не найден файл или папка: {args.input}")
+    if not (args.dry_run or args.analyze or args.remove):
+        apk_net_report(args.input)  # игра из APK: разрешение на интернет — всегда
     kind, eg = detect_engine(args.input)
     if kind:
         return run_engine(args, kind, eg, engine, key, glossary)
@@ -15347,9 +18271,10 @@ def main():
     game = open_game(args.input)
     game_path = getattr(game, "path", args.input)  # для папки с готовой игрой — путь к её .html
     outputs = output_paths(game_path, args.output, args.dst or "ru")
-    already = any("Добавлено sugarcube_translate" in p["body"] for p in game.passages if "script" in p["tags"])
+    already = any(m in p["body"] for p in game.passages if "script" in p["tags"]
+                  for m in ("Добавлено RUT", "Добавлено sugarcube_translate"))  # и метка старых версий
     if isinstance(game, WebApp):
-        already = "sugarcube_translate: перевод на лету" in game.text
+        already = "RUT: перевод на лету" in game.text or "sugarcube_translate: перевод на лету" in game.text
     if already and not args.force:
         raise SystemExit("Это уже переведённая версия игры (в ней есть код, добавленный этим скриптом).\n"
                          "Переводите ОРИГИНАЛЬНЫЙ английский файл: старые переводы возьмутся из кэша, а новые "
@@ -15419,6 +18344,14 @@ def main():
         for u in JSUNITS:
             if not isinstance(u, Chain):
                 u.finalize()
+        if KEEP_CODE:  # -K rut_report.txt: в этих пассажах была ошибка игры — строки кода как есть
+            for u in JSUNITS:
+                if u.active and u.passage in KEEP_CODE:
+                    u.active, u.reason = False, "-K: в этом пассаже была ошибка игры (отчёт)"
+                    if isinstance(u, Chain):
+                        u.merged = False
+                    if u.text is not None:
+                        u.text.active = False
         # одна и та же строка должна быть переведена либо везде, либо нигде — иначе ломаются сравнения
         seen = {}
         for u in JSUNITS:
@@ -15517,6 +18450,9 @@ def main():
     if tr.redo:
         print(f"В кэше {tr.redo:,} фраз, которые переводчик раньше вернул без перевода (или наполовину), "
               "— переведу их заново.", file=sys.stderr)
+    if tr.names_redo:
+        print(f"В кэше {tr.names_redo:,} фраз, где в переводе потерялось имя из глоссария, — переведу их заново "
+              "(с именем как в глоссарии).", file=sys.stderr)
     allreq = list(dict.fromkeys(r for m in modes for r in per_mode[m]))
     if allreq:
         done_n = sum(1 for r in allreq if tr.has(r))
@@ -15647,8 +18583,13 @@ def main():
             else:
                 reverted.append(p["name"])
         copula_fix = not args.no_is_fix and no_copula_lang()
-        if used_gender or ui or vmap or used_lisp or copula_fix:
-            if not game.inject(prelude_js(used_gender, ui, vmap, ui_map, used_lisp, copula_fix)):
+        report = None if args.no_report else {
+            "prog": PROG, "cmd": PROG_CMD, "game": os.path.basename(args.input.rstrip("/\\")) or args.input, "mode": mode,
+            "src": args.src, "dst": args.dst, "built": int(time.time() * 1000),
+            "args": rebuild_args(args),
+            "code": sorted({u.passage for u in JSUNITS if u.active and u.passage} - set(reverted)), "reverted": reverted}
+        if used_gender or ui or vmap or used_lisp or copula_fix or report:
+            if not game.inject(prelude_js(used_gender, ui, vmap, ui_map, used_lisp, copula_fix, report)):
                 print("Внимание: не нашёл, куда добавить служебный JavaScript.", file=sys.stderr)
         out = outputs[mode]
         game.save(out)

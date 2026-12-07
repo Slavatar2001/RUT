@@ -17,6 +17,7 @@ venv/
 *.cache.json.bak
 rut_cache.*.json
 rut_live.json
+rut_report.txt
 *.rut-orig
 *.rut-tmp
 
