@@ -14,8 +14,8 @@ venv/
 *.skipped.tsv
 *.structure.txt
 *.cache.json
-*.cache.json.bak
-rut_cache.*.json
+*.cache.json.bak*
+*rut_cache.*.json
 rut_live.json
 rut_report.txt
 *.rut-orig
